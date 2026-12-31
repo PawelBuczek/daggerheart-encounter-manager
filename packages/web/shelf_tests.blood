@@ -1,0 +1,120 @@
+namespace web
+
+priv fn on_items() -> Model {
+    let s = Model {}
+    web.update(mut s, .Show(.Items))
+    web.reply_to(mut s, "library list items", 200u64, "{\"items\":[],\"more\":false}")
+    s
+}
+
+priv fn reply_to(mut s: Model, tag: str, status: u64, body: str) {
+    web.respond(mut s, HostResponse { tag: tag.clone(), status, body: body.clone() })
+}
+
+priv fn item_record(name: str, builtin: bool, version: i64) -> str {
+    let data = domain.ItemData { name: name.clone(), kind: .Loot, description: "", rules_text: "", value: "" }
+    std.json.encode(contract.Record { id: "i1", data: move data, builtin, version })
+}
+
+priv fn change(mut s: Model, move msg: LibraryMsg) { web.update(mut s, .Library(move msg)) }
+
+test "a search changed while loading is sent once, encoded, after the reply" {
+    let s = Model {}
+    web.update(mut s, .Show(.Items))
+    web.change(mut s, .Search("r"))
+    web.change(mut s, .Search("rope & tar"))
+    assert s.outbox.len() == 1u64
+    web.reply_to(mut s, "library list items", 200u64, "{\"items\":[],\"more\":false}")
+    assert s.outbox.len() == 2u64
+    assert s.outbox[1u64].path == "/api/library/items?tier=0&q=rope%20%26%20tar&category="
+}
+
+test "a new entry is posted once, then updated with its version" {
+    let s = web.on_items()
+    web.change(mut s, .New)
+    web.change(mut s, .Save)
+    assert s.shelves[1u64].status == "Name is required."
+    web.change(mut s, .Set(.Name, " Rope "))
+    web.change(mut s, .Save)
+    web.change(mut s, .Save)
+    assert s.outbox.len() == 2u64 && s.outbox[1u64].method == "POST"
+
+    web.reply_to(mut s, "library save items", 201u64, web.item_record("Rope", false, 1))
+    assert !s.shelves[1u64].dirty() && s.shelves[1u64].entries.len() == 1u64
+    web.change(mut s, .Set(.Name, "Long rope"))
+    web.change(mut s, .Save)
+    assert s.outbox[2u64].path == "/api/library/items/i1"
+    assert std.json.decode<contract.Write<domain.ItemData>>(s.outbox[2u64].body)?.version == 1
+}
+
+test "typing during a save stays unsaved, and a failed save keeps the text" {
+    let s = web.on_items()
+    web.change(mut s, .New)
+    web.change(mut s, .Set(.Name, "Rope"))
+    web.change(mut s, .Save)
+    web.change(mut s, .Set(.Value, "1 coin"))
+    web.reply_to(mut s, "library save items", 201u64, web.item_record("Rope", false, 1))
+    assert s.shelves[1u64].dirty() && s.shelves[1u64].form.value == "1 coin"
+
+    web.change(mut s, .Save)
+    web.reply_to(mut s, "library save items", 409u64, "")
+    assert s.shelves[1u64].dirty() && !s.shelves[1u64].saving && s.shelves[1u64].form.value == "1 coin"
+}
+
+test "reloading keeps an entry that was never saved" {
+    let s = web.on_items()
+    web.change(mut s, .New)
+    web.change(mut s, .Set(.Name, "Draft"))
+    web.change(mut s, .Refresh)
+    assert s.shelves[1u64].form.name == "Draft"
+}
+
+test "a built-in entry cannot be changed, only copied" {
+    let s = web.on_items()
+    let record = web.item_record("Torch", true, 1)
+    web.change(mut s, .Search("t"))
+    web.reply_to(mut s, "library list items", 200u64, "{\"items\":[$record],\"more\":false}")
+    web.change(mut s, .Choose("i1"))
+    web.change(mut s, .Set(.Name, "Mine"))
+    web.change(mut s, .Save)
+    assert s.shelves[1u64].form.name == "Torch" && !s.shelves[1u64].saving
+
+    web.change(mut s, .Duplicate)
+    web.change(mut s, .Save)
+    assert s.outbox[s.outbox.len() - 1u64].method == "POST"
+}
+
+test "deleting needs a confirmation" {
+    let s = web.on_items()
+    web.change(mut s, .New)
+    web.change(mut s, .Set(.Name, "Rope"))
+    web.change(mut s, .Save)
+    web.reply_to(mut s, "library save items", 201u64, web.item_record("Rope", false, 1))
+    web.change(mut s, .ConfirmDelete)
+    assert !s.shelves[1u64].saving
+    web.change(mut s, .Delete)
+    web.change(mut s, .ConfirmDelete)
+    assert s.outbox[s.outbox.len() - 1u64].method == "DELETE"
+    web.reply_to(mut s, "library delete items", 204u64, "")
+    assert !s.shelves[1u64].open
+}
+
+test "a stat block form is validated before it is sent" {
+    let s = Model {}
+    web.update(mut s, .Show(.Adversaries))
+    web.change(mut s, .New)
+    web.change(mut s, .Set(.Name, "Toad"))
+    web.change(mut s, .Set(.AttackName, "Tongue"))
+    web.change(mut s, .Set(.Hp, "many"))
+    web.change(mut s, .Save)
+    assert s.shelves[0u64].status == "HP must be a whole number."
+
+    web.change(mut s, .Set(.Hp, "4"))
+    web.change(mut s, .Set(.Modifier, "+2"))
+    web.change(mut s, .AddFeature)
+    web.change(mut s, .SetFeatureName(0u64, "Hop"))
+    web.change(mut s, .Save)
+    let sent = std.json.decode<contract.Write<domain.StatBlock>>(s.outbox[1u64].body)?.data
+    assert sent.hp == 4u64 && sent.attack_modifier == 2 && sent.major_threshold == .None
+    assert sent.features.len() == 1u64 && sent.features[0u64].name == "Hop"
+}

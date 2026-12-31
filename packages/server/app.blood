@@ -1,13 +1,18 @@
 namespace server
 
 /// Highest migration this binary needs before it reports ready.
-pub const SCHEMA_VERSION: i64 = 1
+pub const SCHEMA_VERSION: i64 = 2
 
 const HEALTH: u32 = 1u32
 const READY: u32 = 2u32
 const ENCOUNTERS_LIST: u32 = 3u32
 const ENCOUNTERS_CREATE: u32 = 4u32
 const ENCOUNTERS_UPDATE: u32 = 5u32
+const ABOUT: u32 = 6u32
+const LIBRARY_LIST: u32 = 7u32
+const LIBRARY_CREATE: u32 = 8u32
+const LIBRARY_UPDATE: u32 = 9u32
+const LIBRARY_DELETE: u32 = 10u32
 
 pub layer Api(secure_cookies: bool): http.App needs { sql.Db, std.sys.Random, std.sys.Stdio } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -16,6 +21,11 @@ pub layer Api(secure_cookies: bool): http.App needs { sql.Db, std.sys.Random, st
         b.add(.Get, "/api/encounters", ENCOUNTERS_LIST)?
         b.add(.Post, "/api/encounters", ENCOUNTERS_CREATE)?
         b.add(.Put, "/api/encounters/{id}", ENCOUNTERS_UPDATE)?
+        b.add(.Get, "/api/about", ABOUT)?
+        b.add(.Get, "/api/library/{section}", LIBRARY_LIST)?
+        b.add(.Post, "/api/library/{section}", LIBRARY_CREATE)?
+        b.add(.Put, "/api/library/{section}/{id}", LIBRARY_UPDATE)?
+        b.add(.Delete, "/api/library/{section}/{id}", LIBRARY_DELETE)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -27,11 +37,17 @@ pub layer Api(secure_cookies: bool): http.App needs { sql.Db, std.sys.Random, st
 priv fn route(req: http.Request, secure: bool) -> http.Response needs { sql.Db, std.sys.Random, std.sys.Stdio } {
     let id = req.route_id
     if id == HEALTH { return http.Response.text(200, "ok") }
-    if (id == ENCOUNTERS_CREATE || id == ENCOUNTERS_UPDATE) && !server.csrf_ok(req) {
+    let writes = id == ENCOUNTERS_CREATE || id == ENCOUNTERS_UPDATE
+        || id == LIBRARY_CREATE || id == LIBRARY_UPDATE || id == LIBRARY_DELETE
+    if writes && !server.csrf_ok(req) {
         return server.error(403, "The request did not come from this application.")
     }
     try {
-        if id == READY {
+        if id >= LIBRARY_LIST {
+            server.library_route(req, secure)?
+        } else if id == ABOUT {
+            server.about()?
+        } else if id == READY {
             server.ready()?
         } else if id == ENCOUNTERS_LIST {
             server.list_encounters(req, secure)?
@@ -55,6 +71,20 @@ priv fn route(req: http.Request, secure: bool) -> http.Response needs { sql.Db, 
             std.sys.Stdio.eprintln("no randomness for a session token")
             server.error(500, "Something went wrong on the server.")
         }
+    }
+}
+
+priv fn library_route(req: http.Request, secure: bool) -> http.Response needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let section: str = (req.param(0u64) ?? "").clone()
+    if !server.is_section(section) { return server.error(404, "No such part of the library.") }
+    if req.route_id == LIBRARY_LIST { return server.list_library(req, section, secure)? }
+    if req.route_id == LIBRARY_CREATE { return server.create_entry(req, section, secure)? }
+    let id: str = (req.param(1u64) ?? "").clone()
+    if !domain.is_uuid(id) { return server.error(404, "No such entry.") }
+    if req.route_id == LIBRARY_UPDATE {
+        server.update_entry(req, section, id, secure)?
+    } else {
+        server.delete_entry(req, section, id, secure)?
     }
 }
 

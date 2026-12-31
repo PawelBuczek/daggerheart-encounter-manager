@@ -1,0 +1,88 @@
+/// `srd-import DIR` imports the `*.json` files of a directory; `srd-import -` imports one
+/// file from standard input. Needs `DATABASE_URL` and a migrated database.
+namespace srd_import
+
+priv struct Source {
+    name: str
+    text: str
+}
+
+priv fn sources(from: str) -> Vec<Source> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if from == "-" {
+        let text = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+        return [Source { name: "standard input", text: move text }]
+    }
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(from)? {
+        if entry.name.ends_with(".json") { names.push(entry.name.clone()) }
+    }
+    names.sort()
+    let found: Vec<Source> = []
+    for name in names {
+        let text = std.sys.Fs.read_text(std.path.join(from, name))?
+        found.push(Source { name: name.clone(), text: move text })
+    }
+    found
+}
+
+priv fn run(from: str) -> u8 needs { sql.Db, std.sys.Fs, std.sys.Stdio } {
+    try {
+        let blocks: Vec<domain.StatBlock> = []
+        for source in srd_import.sources(from)? {
+            match srd_import.parse_file(source.text) {
+                .Ok(found) => {
+                    for block in found { blocks.push(block.clone()) }
+                }
+                .Err(problem) => {
+                    std.sys.Stdio.eprintln("${source.name}: $problem")
+                    return 1u8
+                }
+            }
+        }
+        let changed = srd_import.store(blocks)?
+        std.sys.Stdio.eprintln("read ${blocks.len()} adversaries, added or changed $changed")
+        0u8
+    } catch {
+        sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout => {
+            std.sys.Stdio.eprintln("cannot use the database")
+            1u8
+        }
+        sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint
+            | sql.Error.Syntax { .. } | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction
+            | sql.Error.MigrationMismatch { .. } | sql.Error.Usage | sql.Error.Internal => {
+            std.sys.Stdio.eprintln("import failed; the database log has the details")
+            1u8
+        }
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("cannot read the seed files: ${kind}")
+            1u8
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("a seed file is not valid UTF-8")
+            1u8
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, crypto.awslc.Sys, crypto.awslc.Live, tls.Disabled } {
+        let args = std.os.args()
+        if args.len() != 1u64 {
+            std.sys.Stdio.eprintln("usage: srd-import DIR | -")
+            return 2u8
+        }
+        let .Some(url) = std.sys.Env.var("DATABASE_URL") else {
+            std.sys.Stdio.eprintln("DATABASE_URL is not set")
+            return 1u8
+        }
+        let opened: Option<sql.pg.Pool> = try sql.pg.Pool.open_url(url)
+        let .Some(pool) = move opened else {
+            std.sys.Stdio.eprintln("bad DATABASE_URL")
+            return 1u8
+        }
+        defer pool.close()
+        provide { sql.pg.Pooled(pool) } {
+            srd_import.run(args[0])
+        }
+    }
+}

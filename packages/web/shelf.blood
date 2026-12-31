@@ -1,0 +1,348 @@
+/// The state of one library section: its search, its results and its editor.
+namespace web
+
+pub enum LibraryMsg {
+    Search(str)
+    FilterCategory(str)
+    FilterTier(u64)
+    Refresh
+    New
+    Choose(str)
+    Back
+    Set(Field, str)
+    SetTier(u64)
+    SetType(domain.AdversaryType)
+    SetRange(domain.AttackRange)
+    SetDamageType(domain.DamageType)
+    SetItemKind(domain.ItemKind)
+    ToggleStats
+    AddExperience
+    RemoveExperience(u64)
+    SetExperienceName(u64, str)
+    SetExperienceBonus(u64, str)
+    AddFeature
+    RemoveFeature(u64)
+    SetFeatureName(u64, str)
+    SetFeatureKind(u64, domain.FeatureKind)
+    SetFeatureFear(u64, str)
+    SetFeatureText(u64, str)
+    AddItem(str)
+    RemoveItem(str)
+    Save
+    Discard
+    Duplicate
+    Delete
+    ConfirmDelete
+    CancelDelete
+}
+
+pub struct Shelf {
+    pub section: Section
+    pub query: str = ""
+    pub category: str = ""
+    /// 0 shows every tier.
+    pub tier: u64 = 0u64
+    pub entries: Vec<Entry> = []
+    pub more: bool = false
+    pub loading: bool = false
+    /// The search changed while a request was on its way.
+    pub stale: bool = false
+    /// Whether the editor shows an entry.
+    pub open: bool = false
+    /// Id of the entry in the editor, empty for one not saved yet.
+    pub selected: str = ""
+    pub builtin: bool = false
+    pub version: i64 = 0
+    pub form: Form = Form {}
+    /// The form as last loaded or saved.
+    pub clean: Form = Form {}
+    pub saving: bool = false
+    pub confirming: bool = false
+    pub status: str = ""
+}
+
+pub fn Shelf.dirty(s: Shelf) -> bool { s.open && s.form != s.clean }
+
+priv fn request_entries(mut s: Shelf, mut outbox: Vec<HostRequest>) {
+    if s.loading {
+        s.stale = true
+        return
+    }
+    let path = "/api/library/${s.section.path()}?tier=${s.tier}&q="
+    std.url.encode_component(mut path, s.query)
+    path.push("&category=")
+    std.url.encode_component(mut path, s.category)
+    outbox.push(HostRequest { method: "GET", path: move path, tag: "library list ${s.section.path()}", body: "" })
+    s.loading = true
+}
+
+priv fn show(mut s: Shelf, move id: str, builtin: bool, version: i64, form: Form) {
+    s.open = true
+    s.selected = move id
+    s.builtin = builtin
+    s.version = version
+    s.form = form.clone()
+    s.clean = form.clone()
+    s.confirming = false
+    s.status = ""
+}
+
+/// Whether the editor may be replaced without losing unsent text.
+priv fn may_leave(mut s: Shelf) -> bool {
+    if s.saving {
+        s.status = "Saving, one moment."
+        false
+    } else if s.dirty() {
+        s.status = "Save or discard your changes first."
+        false
+    } else {
+        true
+    }
+}
+
+priv fn find_entry(s: Shelf, id: str) -> Option<u64> {
+    for i in 0..s.entries.len() {
+        if s.entries.get_view(i) is .Some(entry) && entry.id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn save_entry(mut s: Shelf, mut outbox: Vec<HostRequest>) {
+    if s.saving || s.builtin || !s.open { return }
+    let body = match web.encode(s.section, s.form, s.version) {
+        .Ok(found) => found.clone(),
+        .Err(problem) => {
+            s.status = problem.clone()
+            return
+        }
+    }
+    let method = if s.selected.is_empty() { "POST" } else { "PUT" }
+    let path = "/api/library/${s.section.path()}"
+    if !s.selected.is_empty() {
+        path.push("/")
+        path.push(s.selected)
+    }
+    outbox.push(HostRequest { method: method.clone(), path: move path, tag: "library save ${s.section.path()}", body: move body })
+    s.saving = true
+    s.confirming = false
+    s.status = "Saving…"
+}
+
+priv fn delete_selected(mut s: Shelf, mut outbox: Vec<HostRequest>) {
+    if s.saving || s.builtin || s.selected.is_empty() || !s.confirming { return }
+    let path = "/api/library/${s.section.path()}/${s.selected}"
+    outbox.push(HostRequest { method: "DELETE", path: move path, tag: "library delete ${s.section.path()}", body: "" })
+    s.saving = true
+    s.confirming = false
+    s.status = "Deleting…"
+}
+
+/// Changes to the form of the open entry.
+priv fn edit(mut s: Shelf, move msg: LibraryMsg) {
+    match move msg {
+        .Set(field, text) => s.form.set(field, move text),
+        .SetTier(tier) => s.form.stats.tier = tier,
+        .SetType(kind) => s.form.stats.kind = kind,
+        .SetRange(range) => s.form.stats.attack_range = range,
+        .SetDamageType(kind) => s.form.stats.damage_type = kind,
+        .SetItemKind(kind) => s.form.item_kind = kind,
+        .ToggleStats => s.form.has_stats = !s.form.has_stats,
+        .AddExperience => s.form.stats.experiences.push(ExperienceForm {}),
+        .RemoveExperience(at) => {
+            let kept: Vec<ExperienceForm> = []
+            for i in 0..s.form.stats.experiences.len() {
+                if i != at { kept.push(s.form.stats.experiences[i].clone()) }
+            }
+            s.form.stats.experiences = move kept
+        }
+        .SetExperienceName(at, text) => {
+            if at < s.form.stats.experiences.len() { s.form.stats.experiences[at].name = move text }
+        }
+        .SetExperienceBonus(at, text) => {
+            if at < s.form.stats.experiences.len() { s.form.stats.experiences[at].bonus = move text }
+        }
+        .AddFeature => s.form.stats.features.push(FeatureForm {}),
+        .RemoveFeature(at) => {
+            let kept: Vec<FeatureForm> = []
+            for i in 0..s.form.stats.features.len() {
+                if i != at { kept.push(s.form.stats.features[i].clone()) }
+            }
+            s.form.stats.features = move kept
+        }
+        .SetFeatureName(at, text) => {
+            if at < s.form.stats.features.len() { s.form.stats.features[at].name = move text }
+        }
+        .SetFeatureKind(at, kind) => {
+            if at < s.form.stats.features.len() { s.form.stats.features[at].kind = kind }
+        }
+        .SetFeatureFear(at, text) => {
+            if at < s.form.stats.features.len() { s.form.stats.features[at].fear_cost = move text }
+        }
+        .SetFeatureText(at, text) => {
+            if at < s.form.stats.features.len() { s.form.stats.features[at].text = move text }
+        }
+        .AddItem(id) => {
+            if !s.form.item_ids.contains(id) { s.form.item_ids.push(move id) }
+        }
+        .RemoveItem(id) => {
+            let kept: Vec<str> = []
+            for other in s.form.item_ids {
+                if other != id { kept.push(other.clone()) }
+            }
+            s.form.item_ids = move kept
+        }
+        .Search(_) | .FilterCategory(_) | .FilterTier(_) | .Refresh | .New | .Choose(_) | .Back
+            | .Save | .Discard | .Duplicate | .Delete | .ConfirmDelete | .CancelDelete => {}
+    }
+}
+
+pub fn update_shelf(mut s: Shelf, move msg: LibraryMsg, mut outbox: Vec<HostRequest>) {
+    match move msg {
+        .Search(text) => {
+            s.query = move text
+            web.request_entries(mut s, mut outbox)
+        }
+        .FilterCategory(category) => {
+            s.category = move category
+            web.request_entries(mut s, mut outbox)
+        }
+        .FilterTier(tier) => {
+            s.tier = tier
+            web.request_entries(mut s, mut outbox)
+        }
+        .Refresh => {
+            if !s.saving {
+                // Reloading is how the user accepts the server's copy after a conflict.
+                // A new entry has no such copy, so its text stays.
+                if !s.selected.is_empty() { s.form = s.clean.clone() }
+                web.request_entries(mut s, mut outbox)
+            }
+        }
+        .New => {
+            if web.may_leave(mut s) {
+                let blank = Form {}
+                web.show(mut s, "", false, 0, blank)
+            }
+        }
+        .Choose(id) => {
+            if web.may_leave(mut s) && web.find_entry(s, id) is .Some(i) {
+                let builtin = s.entries[i].builtin
+                let version = s.entries[i].version
+                let form = s.entries[i].form.clone()
+                web.show(mut s, move id, builtin, version, form)
+            }
+        }
+        .Back => {
+            if web.may_leave(mut s) {
+                s.open = false
+                s.selected = ""
+                s.status = ""
+            }
+        }
+        .Save => web.save_entry(mut s, mut outbox),
+        .Discard => {
+            if !s.saving {
+                s.form = s.clean.clone()
+                if s.selected.is_empty() { s.open = false }
+                s.status = "Changes discarded."
+            }
+        }
+        .Duplicate => {
+            if web.may_leave(mut s) {
+                s.selected = ""
+                s.builtin = false
+                s.version = 0
+                s.clean = Form {}
+                s.form.name.push(" (copy)")
+                s.status = "Not saved yet."
+            }
+        }
+        .Delete => s.confirming = !s.saving,
+        .CancelDelete => s.confirming = false,
+        .ConfirmDelete => web.delete_selected(mut s, mut outbox),
+        other => {
+            if !s.builtin && s.open {
+                web.edit(mut s, move other)
+                if !s.saving { s.status = "" }
+            }
+        }
+    }
+}
+
+priv fn listed_entries(mut s: Shelf, body: str, mut outbox: Vec<HostRequest>) {
+    s.loading = false
+    if s.stale {
+        s.stale = false
+        web.request_entries(mut s, mut outbox)
+        return
+    }
+    let .Some(page) = web.decode_page(s.section, body) else {
+        s.status = "The server sent a reply this page does not understand."
+        return
+    }
+    let (entries, more) = move page
+    s.entries = move entries
+    s.more = more
+    // Text typed while the list was loading stays, as does an entry the search hides.
+    if s.open && !s.saving && !s.dirty() && web.find_entry(s, s.selected) is .Some(i) {
+        s.builtin = s.entries[i].builtin
+        s.version = s.entries[i].version
+        s.form = s.entries[i].form.clone()
+        s.clean = s.entries[i].form.clone()
+    }
+}
+
+priv fn saved_entry(mut s: Shelf, body: str) {
+    let .Some(entry) = web.decode_record(s.section, body) else {
+        s.status = "The server sent a reply this page does not understand."
+        return
+    }
+    // The editor cannot switch while saving, so the reply belongs to it.
+    s.selected = entry.id.clone()
+    s.version = entry.version
+    s.clean = entry.form.clone()
+    if s.form.name.trim() == entry.form.name && web.encode(s.section, s.form, 0) == web.encode(s.section, entry.form, 0) {
+        s.form = entry.form.clone()
+    }
+    let rest: Vec<Entry> = [move entry]
+    for other in s.entries {
+        if other.id != s.selected {
+            rest.push(Entry {
+                id: other.id.clone(), builtin: other.builtin, version: other.version,
+                summary: other.summary.clone(), form: other.form.clone(),
+            })
+        }
+    }
+    s.entries = move rest
+    s.status = "Saved."
+}
+
+priv fn deleted_entry(mut s: Shelf, mut outbox: Vec<HostRequest>) {
+    s.open = false
+    s.selected = ""
+    s.status = "Deleted."
+    web.request_entries(mut s, mut outbox)
+}
+
+/// Applies a reply to a `list`, `save` or `delete` request of this section.
+pub fn respond_shelf(mut s: Shelf, kind: str, response: HostResponse, mut outbox: Vec<HostRequest>) {
+    if kind != "list" { s.saving = false }
+    if response.status < 200u64 || response.status >= 300u64 {
+        if kind == "list" {
+            s.loading = false
+            s.stale = false
+        }
+        s.status = web.failure_text(response)
+    } else if kind == "list" {
+        web.listed_entries(mut s, response.body, mut outbox)
+    } else if kind == "save" {
+        web.saved_entry(mut s, response.body)
+    } else {
+        web.deleted_entry(mut s, mut outbox)
+    }
+}
+
+/// Loads the results when the section is shown.
+pub fn open_shelf(mut s: Shelf, mut outbox: Vec<HostRequest>) {
+    web.request_entries(mut s, mut outbox)
+}

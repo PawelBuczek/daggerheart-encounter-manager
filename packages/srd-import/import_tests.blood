@@ -1,0 +1,33 @@
+namespace srd_import
+
+priv fn entry(name: str) -> str {
+    std.json.encode(domain.StatBlock {
+        name: name.clone(), tier: 1u64, kind: .Minion, stat_difficulty: 9u64,
+        major_threshold: .None, severe_threshold: .None, hp: 1u64, stress: 1u64,
+        attack_modifier: -1, attack_name: "Nip", attack_range: .Melee, damage: "2", damage_type: .Physical,
+    })
+}
+
+test "a seed file is read as a whole or refused with the reason" {
+    let rat = srd_import.entry("Test Rat")
+    let .Ok(blocks) = srd_import.parse_file("\u{feff}{\"adversaries\":[$rat]}") else {
+        assert false
+        return
+    }
+    assert blocks.len() == 1u64 && blocks[0u64].name == "Test Rat"
+
+    let shout = srd_import.entry("TEST RAT")
+    let .Err(twice) = srd_import.parse_file("{\"adversaries\":[$rat,$shout]}") else {
+        assert false
+        return
+    }
+    assert twice == "TEST RAT: listed twice"
+
+    let nameless = srd_import.entry(" ")
+    let .Err(invalid) = srd_import.parse_file("{\"adversaries\":[$rat,$nameless]}") else {
+        assert false
+        return
+    }
+    assert invalid.contains("Name is required.")
+    assert srd_import.parse_file("{\"adversary\":[]}").is_err()
+}

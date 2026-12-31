@@ -1,0 +1,48 @@
+/// Reads adversary files and stores them as built-in entries. Entries are matched by name,
+/// ignoring case, so importing again updates them.
+namespace srd_import
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct SeedFile {
+    pub adversaries: Vec<domain.StatBlock>,
+}
+
+/// The stat blocks of one file, all of them valid, or what is wrong with it.
+pub fn parse_file(text: str) -> Result<Vec<domain.StatBlock>, str> {
+    // Windows editors may start a file with a byte order mark.
+    let body: str = if text.starts_with("\u{feff}") { text[3u64..text.len()].clone() } else { text.clone() }
+    let file = match try std.json.decode<SeedFile>(body) {
+        .Ok(found) => found,
+        .Err(_) => return .Err("not a seed file: check the field names and values"),
+    }
+    let names: Vec<str> = []
+    let blocks: Vec<domain.StatBlock> = []
+    for block in file.adversaries {
+        let named = block.clone()
+        named.name = named.name.trim().clone()
+        if domain.check_stat_block(named) is .Some(problem) { return .Err("${named.name}: $problem") }
+        let key = std.text.ascii_lower_str(named.name)
+        if names.contains(key) { return .Err("${named.name}: listed twice") }
+        names.push(key.clone())
+        blocks.push(move named)
+    }
+    .Ok(blocks)
+}
+
+/// How many entries were added or changed.
+pub fn store(blocks: Vec<domain.StatBlock>) -> i64 needs { sql.Db } fails { sql.Error } {
+    let changed: i64 = 0
+    for block in blocks {
+        let data = std.json.encode(block.clone())
+        let category = block.kind.label()
+        changed += sql"""
+            INSERT INTO library_entry(section, source_key, name, category, tier, data)
+            VALUES ('adversaries', lower(${block.name}::text), ${block.name}::text, ${category}, ${block.tier.to_i64()}::bigint, (${data}::text)::jsonb)
+            ON CONFLICT (section, source_key) DO UPDATE SET name = excluded.name, category = excluded.category,
+                tier = excluded.tier, data = excluded.data, version = library_entry.version + 1, updated_at = now()
+            WHERE library_entry.data IS DISTINCT FROM excluded.data
+        """.exec()?
+    }
+    changed
+}

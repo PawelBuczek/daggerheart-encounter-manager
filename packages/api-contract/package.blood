@@ -1,4 +1,5 @@
 Package {
     name: "contract"
+    deps: [Dep { name: "domain" }]
     caps: []
 }

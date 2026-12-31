@@ -24,7 +24,7 @@ pub fn csrf_ok(req: http.Request) -> bool {
     req.header(contract.CSRF_HEADER) is .Some(value) && value == contract.CSRF_VALUE
 }
 
-priv fn body_text(req: http.Request) -> Option<str> {
+pub fn body_text(req: http.Request) -> Option<str> {
     match try std.text.from_utf8_slice(req.body_bytes()) {
         .Ok(text) => .Some(text.clone()),
         .Err(_) => .None,

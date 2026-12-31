@@ -1,6 +1,6 @@
 Workspace {
     toolchain: "0.0.28"
-    members: ["packages/domain", "packages/api-contract", "packages/server", "packages/web"]
+    members: ["packages/domain", "packages/api-contract", "packages/server", "packages/web", "packages/srd-import"]
     grants: [
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
         Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }

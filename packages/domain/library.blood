@@ -1,0 +1,77 @@
+/// Items and NPCs, and the text rules shared by everything in the library.
+namespace domain
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum ItemKind {
+    Weapon
+    Armor
+    Consumable
+    Loot
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ItemData {
+    pub name: str,
+    pub kind: ItemKind,
+    pub description: str,
+    pub rules_text: str,
+    /// Free text, for example `1 handful`.
+    pub value: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct NpcData {
+    pub name: str,
+    pub description: str,
+    pub motivation: str,
+    pub notes: str,
+    pub stats: Option<StatBlock>,
+    /// Ids of items in the same library that the NPC carries.
+    pub item_ids: Vec<str>,
+}
+
+pub const MAX_NPC_ITEMS: u64 = 50u64
+
+pub fn item_kinds() -> Vec<ItemKind> { [.Weapon, .Armor, .Consumable, .Loot] }
+
+pub fn ItemKind.label(k: ItemKind) -> str {
+    match k {
+        .Weapon => "Weapon",
+        .Armor => "Armor",
+        .Consumable => "Consumable",
+        .Loot => "Loot",
+    }
+}
+
+pub fn check_text(label: str, value: str, max: u64, required: bool) -> Option<str> {
+    if required && value.is_empty() {
+        .Some("$label is required.")
+    } else if value.contains("\0") {
+        .Some("$label contains a NUL character.")
+    } else if domain.char_count(value) > max {
+        .Some("$label is longer than $max characters.")
+    } else {
+        .None
+    }
+}
+
+pub fn check_item(item: ItemData) -> Option<str> {
+    if domain.check_text("Name", item.name, MAX_NAME_CHARS, true) is .Some(problem) { return .Some(problem.clone()) }
+    if domain.check_text("Description", item.description, MAX_NOTES_CHARS, false) is .Some(problem) { return .Some(problem.clone()) }
+    if domain.check_text("Rules text", item.rules_text, MAX_NOTES_CHARS, false) is .Some(problem) { return .Some(problem.clone()) }
+    domain.check_text("Value", item.value, MAX_NAME_CHARS, false)
+}
+
+/// The stat block of an NPC carries the NPC's name.
+pub fn check_npc(npc: NpcData) -> Option<str> {
+    if domain.check_text("Name", npc.name, MAX_NAME_CHARS, true) is .Some(problem) { return .Some(problem.clone()) }
+    if domain.check_text("Description", npc.description, MAX_NOTES_CHARS, false) is .Some(problem) { return .Some(problem.clone()) }
+    if domain.check_text("Motivation", npc.motivation, MAX_NOTES_CHARS, false) is .Some(problem) { return .Some(problem.clone()) }
+    if domain.check_text("Notes", npc.notes, MAX_NOTES_CHARS, false) is .Some(problem) { return .Some(problem.clone()) }
+    if npc.item_ids.len() > MAX_NPC_ITEMS { return .Some("At most 50 items.") }
+    for id in npc.item_ids {
+        if !domain.is_uuid(id) { return .Some("An item reference is not valid.") }
+    }
+    if npc.stats is .Some(stats) { return domain.check_stat_block(stats) }
+    .None
+}

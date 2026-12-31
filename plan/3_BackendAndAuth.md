@@ -13,7 +13,7 @@ Run `blood pkg search` before writing any helper.
 
 ## API
 
-REST with JSON under `/api`: `adversaries`, `heroes`, `npcs`, `items`, `encounters`, `runs`, `campaigns`, `files`. Types come from `api-contract`. Updates carry a version number, so two devices cannot silently overwrite each other.
+REST with JSON under `/api`: `library/{adversaries,items,npcs}`, `heroes`, `encounters`, `runs`, `campaigns`, `files`. Types come from `api-contract` and `domain`. Updates carry a version number, so two devices cannot silently overwrite each other.
 
 ## Guests and accounts
 

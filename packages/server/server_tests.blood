@@ -7,6 +7,26 @@ test "migration versions come from the file name" {
     assert server.migration_version("x_guests.sql") == .None
 }
 
+test "a library write is trimmed, validated and given search columns" {
+    let body = "{\"data\":{\"name\":\"  Rope \",\"kind\":\"Loot\",\"description\":\"\",\"rules_text\":\"\",\"value\":\"\"},\"version\":0}"
+    let .Ok(draft) = server.draft("items", body) else {
+        assert false
+        return
+    }
+    assert draft.name == "Rope" && draft.category == "Loot" && draft.data.contains("\"name\":\"Rope\"")
+
+    let .Err(blank) = server.draft("items", body.replace("  Rope ", " ")) else {
+        assert false
+        return
+    }
+    assert blank.status == 422
+    let .Err(wrong) = server.draft("adversaries", body) else {
+        assert false
+        return
+    }
+    assert wrong.status == 400
+}
+
 test "the session cookie is hidden from scripts and other sites" {
     let response = server.with_session_cookie(http.Response.status(204), "abc", true)
     let cookie = response.header("Set-Cookie") ?? ""

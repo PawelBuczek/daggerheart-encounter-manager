@@ -19,7 +19,27 @@ pub struct HostResponse {
     pub body: str,
 }
 
+@derive(Copy, Eq, Show)
+pub enum Tab {
+    Encounters
+    Adversaries
+    Items
+    Npcs
+    About
+}
+
+pub fn Tab.section(t: Tab) -> Option<Section> {
+    match t {
+        .Adversaries => .Some(.Adversaries),
+        .Items => .Some(.Items),
+        .Npcs => .Some(.Npcs),
+        .Encounters | .About => .None,
+    }
+}
+
 pub enum Msg {
+    Show(Tab)
+    Library(LibraryMsg)
     New
     Select(str)
     SetName(str)
@@ -29,7 +49,18 @@ pub enum Msg {
     Reload
 }
 
+/// An item an NPC can carry.
+pub struct ItemName {
+    pub id: str
+    pub name: str
+}
+
 pub struct Model {
+    pub tab: Tab = .Encounters
+    /// One per `Section`, in `Section.index` order.
+    pub shelves: Vec<Shelf> = [Shelf { section: .Adversaries }, Shelf { section: .Items }, Shelf { section: .Npcs }]
+    pub item_names: Vec<ItemName> = []
+    pub srd_loaded: bool = false
     pub items: Vec<contract.Encounter> = []
     /// Id of the encounter in the editor, empty for one not saved yet.
     pub selected: str = ""
@@ -118,6 +149,12 @@ pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
 
 pub fn update(mut s: Model, move msg: Msg) {
     match move msg {
+        .Show(tab) => web.switch_tab(mut s, tab),
+        .Library(change) => {
+            if s.tab.section() is .Some(section) {
+                web.update_shelf(mut s.shelves[section.index()], move change, mut s.outbox)
+            }
+        }
         .New => web.open(mut s, ""),
         .Select(id) => web.open(mut s, move id),
         .SetName(text) => {
@@ -144,7 +181,7 @@ pub fn update(mut s: Model, move msg: Msg) {
     }
 }
 
-priv fn failure_text(response: HostResponse) -> str {
+pub fn failure_text(response: HostResponse) -> str {
     if response.status == 0u64 {
         "Cannot reach the server."
     } else if response.status == 409u64 {
@@ -188,10 +225,57 @@ priv fn saved(mut s: Model, body: str) {
     }
 }
 
+/// Loads what a tab shows. Unsent edits stay in their own tab.
+priv fn switch_tab(mut s: Model, tab: Tab) {
+    s.tab = tab
+    if tab.section() is .Some(section) {
+        web.open_shelf(mut s.shelves[section.index()], mut s.outbox)
+        // NPCs name the items they carry.
+        if section == .Npcs { web.request(mut s, "GET", "/api/library/items", "picker", "") }
+    } else if tab == .About {
+        web.request(mut s, "GET", "/api/about", "about", "")
+    }
+}
+
+priv fn succeeded(response: HostResponse) -> bool { response.status >= 200u64 && response.status < 300u64 }
+
+priv fn picked(mut s: Model, response: HostResponse) {
+    if !web.succeeded(response) { return }
+    let .Some(page) = web.decode_page(.Items, response.body) else { return }
+    let (entries, _) = move page
+    s.item_names = []
+    for entry in entries { s.item_names.push(ItemName { id: entry.id.clone(), name: entry.form.name.clone() }) }
+}
+
 /// Applies a reply from the host.
 pub fn respond(mut s: Model, response: HostResponse) {
+    if response.tag.starts_with("library ") {
+        let parts = response.tag.split(" ")
+        if parts.len() != 3u64 { return }
+        for section in [Section.Adversaries, .Items, .Npcs] {
+            if section.path() == parts[2u64] {
+                web.respond_shelf(mut s.shelves[section.index()], parts[1u64], response, mut s.outbox)
+            }
+        }
+    } else if response.tag == "picker" {
+        web.picked(mut s, response)
+    } else if response.tag == "about" {
+        if web.succeeded(response) { web.read_about(mut s, response.body) }
+    } else {
+        web.respond_encounter(mut s, response)
+    }
+}
+
+priv fn read_about(mut s: Model, body: str) {
+    match try std.json.decode<contract.About>(body) {
+        .Ok(found) => s.srd_loaded = found.srd_loaded,
+        .Err(_) => {}
+    }
+}
+
+priv fn respond_encounter(mut s: Model, response: HostResponse) {
     if response.tag == "save" { s.saving = false }
-    if response.status < 200u64 || response.status >= 300u64 {
+    if !web.succeeded(response) {
         s.status = web.failure_text(response)
     } else if response.tag == "list" {
         web.listed(mut s, response.body)

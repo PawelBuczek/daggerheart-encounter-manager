@@ -1,0 +1,6 @@
+namespace web
+
+test "text is broken at spaces to fit the width" {
+    let lines = web.wrap("aa bb cc dddddddd e", 5.0) { line => line.len().to_u32().to_f32() }
+    assert lines == ["aa bb", "cc", "dddddddd", "e"]
+}

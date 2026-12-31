@@ -27,6 +27,10 @@ Consequences of "follow the base":
 - The UI marks overridden fields and offers "reset to base".
 - Starting a live run freezes the stats, so editing a base never changes a fight in progress.
 
+## Library storage
+
+Adversaries, items and NPCs share the `library_entry` table: owner (empty for built-ins), section, name, category, tier, version and the typed data as JSON. `visibility` is added with publishing in phase 6.
+
 ## Entities
 
 | Entity | Main contents |

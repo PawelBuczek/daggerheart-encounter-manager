@@ -1,0 +1,184 @@
+/// The statistics of an adversary, and of an NPC that can fight.
+namespace domain
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum AdversaryType {
+    Bruiser
+    Horde
+    Leader
+    Minion
+    Ranged
+    Skulk
+    Social
+    Solo
+    Standard
+    Support
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum DamageType {
+    Physical
+    Magic
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum AttackRange {
+    Melee
+    VeryClose
+    Close
+    Far
+    VeryFar
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum FeatureKind {
+    Action
+    Reaction
+    Passive
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(deny_unknown_fields)
+pub struct Experience {
+    pub name: str,
+    pub bonus: i64,
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(deny_unknown_fields)
+pub struct Feature {
+    pub name: str,
+    pub kind: FeatureKind,
+    pub fear_cost: u64 = 0u64,
+    pub text: str,
+}
+
+/// Unknown keys are refused so that a misspelled field in an import file is reported.
+@derive(std.Json, Eq, Show)
+@std.Json(deny_unknown_fields)
+pub struct StatBlock {
+    pub name: str,
+    pub tier: u64,
+    pub kind: AdversaryType,
+    pub description: str = "",
+    pub motives: str = "",
+    pub stat_difficulty: u64,
+    /// Damage thresholds; Minions have none.
+    pub major_threshold: Option<u64>,
+    pub severe_threshold: Option<u64>,
+    pub hp: u64,
+    pub stress: u64,
+    pub attack_modifier: i64,
+    pub attack_name: str,
+    pub attack_range: AttackRange,
+    /// Dice such as `1d8+2`, or a flat number.
+    pub damage: str,
+    pub damage_type: DamageType,
+    pub experiences: Vec<Experience> = [],
+    pub features: Vec<Feature> = [],
+}
+
+pub fn adversary_types() -> Vec<AdversaryType> {
+    [.Bruiser, .Horde, .Leader, .Minion, .Ranged, .Skulk, .Social, .Solo, .Standard, .Support]
+}
+
+pub fn attack_ranges() -> Vec<AttackRange> { [.Melee, .VeryClose, .Close, .Far, .VeryFar] }
+
+pub fn AttackRange.label(r: AttackRange) -> str {
+    match r {
+        .Melee => "Melee",
+        .VeryClose => "Very Close",
+        .Close => "Close",
+        .Far => "Far",
+        .VeryFar => "Very Far",
+    }
+}
+
+pub fn AdversaryType.label(t: AdversaryType) -> str {
+    match t {
+        .Bruiser => "Bruiser",
+        .Horde => "Horde",
+        .Leader => "Leader",
+        .Minion => "Minion",
+        .Ranged => "Ranged",
+        .Skulk => "Skulk",
+        .Social => "Social",
+        .Solo => "Solo",
+        .Standard => "Standard",
+        .Support => "Support",
+    }
+}
+
+pub fn DamageType.label(t: DamageType) -> str {
+    match t {
+        .Physical => "Physical",
+        .Magic => "Magic",
+    }
+}
+
+pub fn FeatureKind.label(k: FeatureKind) -> str {
+    match k {
+        .Action => "Action",
+        .Reaction => "Reaction",
+        .Passive => "Passive",
+    }
+}
+
+priv fn digits(s: str, mut at: u64) -> u64 {
+    let n: u64 = 0u64
+    while at < s.len() && s.byte(at) >= '0' && s.byte(at) <= '9' {
+        at += 1u64
+        n += 1u64
+    }
+    n
+}
+
+/// `N`, `NdM`, `NdM+K` or `NdM-K`, with up to three digits per number.
+pub fn is_damage(s: str) -> bool {
+    let at: u64 = 0u64
+    let count = domain.digits(s, mut at)
+    if count == 0u64 || count > 3u64 { return false }
+    if at < s.len() && s.byte(at) == 'd' {
+        at += 1u64
+        let sides = domain.digits(s, mut at)
+        if sides == 0u64 || sides > 3u64 { return false }
+    }
+    if at < s.len() && (s.byte(at) == '+' || s.byte(at) == '-') {
+        at += 1u64
+        let bonus = domain.digits(s, mut at)
+        if bonus == 0u64 || bonus > 3u64 { return false }
+    }
+    at == s.len()
+}
+
+/// Why a stat block cannot be saved. Names are checked as stored, so callers trim them first.
+pub fn check_stat_block(s: StatBlock) -> Option<str> {
+    if domain.check_text("Name", s.name, MAX_NAME_CHARS, true) is .Some(problem) { return .Some(problem.clone()) }
+    if domain.check_text("Description", s.description, MAX_NOTES_CHARS, false) is .Some(problem) { return .Some(problem.clone()) }
+    if domain.check_text("Motives and tactics", s.motives, MAX_NOTES_CHARS, false) is .Some(problem) { return .Some(problem.clone()) }
+    if domain.check_text("Attack name", s.attack_name, MAX_NAME_CHARS, true) is .Some(problem) { return .Some(problem.clone()) }
+    if s.tier < 1u64 || s.tier > 4u64 { return .Some("Tier must be from 1 to 4.") }
+    if s.stat_difficulty < 1u64 || s.stat_difficulty > 40u64 { return .Some("Difficulty must be from 1 to 40.") }
+    if s.hp < 1u64 || s.hp > 99u64 { return .Some("HP must be from 1 to 99.") }
+    if s.stress > 99u64 { return .Some("Stress must be from 0 to 99.") }
+    if s.attack_modifier < -20 || s.attack_modifier > 20 { return .Some("Attack modifier must be from -20 to 20.") }
+    if !domain.is_damage(s.damage) { return .Some("Damage must look like 1d8+2, 2d6 or 3.") }
+    let major = s.major_threshold ?? 0u64
+    let severe = s.severe_threshold ?? 0u64
+    if major > 999u64 || severe > 999u64 { return .Some("Thresholds must be at most 999.") }
+    if s.major_threshold.is_some() && s.severe_threshold.is_some() && severe < major {
+        return .Some("The severe threshold cannot be lower than the major one.")
+    }
+    if s.experiences.len() > 10u64 { return .Some("At most 10 experiences.") }
+    for e in s.experiences {
+        if domain.check_text("Experience name", e.name, MAX_NAME_CHARS, true) is .Some(problem) { return .Some(problem.clone()) }
+        if e.bonus < -20 || e.bonus > 20 { return .Some("Experience bonus must be from -20 to 20.") }
+    }
+    if s.features.len() > 20u64 { return .Some("At most 20 features.") }
+    for f in s.features {
+        if domain.check_text("Feature name", f.name, MAX_NAME_CHARS, true) is .Some(problem) { return .Some(problem.clone()) }
+        if domain.check_text("Feature text", f.text, MAX_NOTES_CHARS, false) is .Some(problem) { return .Some(problem.clone()) }
+        if f.fear_cost > 12u64 { return .Some("Fear cost must be from 0 to 12.") }
+    }
+    .None
+}

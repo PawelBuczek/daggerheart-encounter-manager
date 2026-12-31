@@ -31,6 +31,17 @@ Done on 31 December 2026. A guest saves an encounter (name and notes) in Docker 
 
 Phase 0 comes first because its result can change the frontend work in every later phase.
 
+## Phase 2 notes
+
+Done on 31 December 2026. A guest creates an adversary, item or NPC and finds it by name; adversaries also filter by tier and type.
+
+- The importer is ready, but no SRD data exists yet. Transcribing it from the PDF and checking it is still to be done; see [SRD import](3_BackendAndAuth.md#srd-import).
+- Deleting removes the entry. Once encounters use adversaries (phase 4), deleting one in use must hide it instead.
+- Text fields are still single-line, including descriptions and feature text.
+- A search returns at most 200 entries and does not page.
+- `ui.web` draws each text node on one line and `v.grid` collapsed to nothing, so the web package wraps text itself and lays out buttons in rows.
+- Not tried: a real tablet, iOS Safari, Firefox, a screen reader.
+
 ## Testing
 
 - `domain`: unit and property tests, especially the challenge calculation and override merging.

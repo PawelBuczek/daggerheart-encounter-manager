@@ -1,0 +1,321 @@
+/// The editable form of a library entry. Numbers are kept as typed text until saving.
+namespace web
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum Section {
+    Adversaries
+    Items
+    Npcs
+}
+
+pub fn Section.path(s: Section) -> str {
+    match s {
+        .Adversaries => "adversaries",
+        .Items => "items",
+        .Npcs => "npcs",
+    }
+}
+
+pub fn Section.index(s: Section) -> u64 {
+    match s {
+        .Adversaries => 0u64,
+        .Items => 1u64,
+        .Npcs => 2u64,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Field {
+    Name
+    Description
+    RulesText
+    Value
+    Motivation
+    Notes
+    Motives
+    Difficulty
+    Major
+    Severe
+    Hp
+    Stress
+    Modifier
+    AttackName
+    Damage
+}
+
+@derive(Eq, Show)
+pub struct ExperienceForm {
+    pub name: str = ""
+    pub bonus: str = "2"
+}
+
+@derive(Eq, Show)
+pub struct FeatureForm {
+    pub name: str = ""
+    pub kind: domain.FeatureKind = .Passive
+    pub fear_cost: str = "0"
+    pub text: str = ""
+}
+
+@derive(Eq, Show)
+pub struct StatForm {
+    pub tier: u64 = 1u64
+    pub kind: domain.AdversaryType = .Standard
+    pub motives: str = ""
+    pub difficulty: str = "11"
+    pub major: str = ""
+    pub severe: str = ""
+    pub hp: str = "3"
+    pub stress: str = "1"
+    pub modifier: str = "0"
+    pub attack_name: str = ""
+    pub attack_range: domain.AttackRange = .Melee
+    pub damage: str = "1d6"
+    pub damage_type: domain.DamageType = .Physical
+    pub experiences: Vec<ExperienceForm> = []
+    pub features: Vec<FeatureForm> = []
+}
+
+/// One form for all three sections; each uses the fields it needs.
+@derive(Eq, Show)
+pub struct Form {
+    pub name: str = ""
+    pub description: str = ""
+    pub item_kind: domain.ItemKind = .Loot
+    pub rules_text: str = ""
+    pub value: str = ""
+    pub motivation: str = ""
+    pub notes: str = ""
+    pub item_ids: Vec<str> = []
+    /// Whether an NPC has a stat block. Adversaries always do.
+    pub has_stats: bool = false
+    pub stats: StatForm = StatForm {}
+}
+
+/// An entry as the list shows it.
+pub struct Entry {
+    pub id: str
+    pub builtin: bool
+    pub version: i64
+    pub summary: str
+    pub form: Form
+}
+
+pub fn Form.text(f: Form, field: Field) -> str {
+    match field {
+        .Name => f.name.clone(),
+        .Description => f.description.clone(),
+        .RulesText => f.rules_text.clone(),
+        .Value => f.value.clone(),
+        .Motivation => f.motivation.clone(),
+        .Notes => f.notes.clone(),
+        .Motives => f.stats.motives.clone(),
+        .Difficulty => f.stats.difficulty.clone(),
+        .Major => f.stats.major.clone(),
+        .Severe => f.stats.severe.clone(),
+        .Hp => f.stats.hp.clone(),
+        .Stress => f.stats.stress.clone(),
+        .Modifier => f.stats.modifier.clone(),
+        .AttackName => f.stats.attack_name.clone(),
+        .Damage => f.stats.damage.clone(),
+    }
+}
+
+pub fn Form.set(mut f: Form, field: Field, move text: str) {
+    match field {
+        .Name => f.name = move text,
+        .Description => f.description = move text,
+        .RulesText => f.rules_text = move text,
+        .Value => f.value = move text,
+        .Motivation => f.motivation = move text,
+        .Notes => f.notes = move text,
+        .Motives => f.stats.motives = move text,
+        .Difficulty => f.stats.difficulty = move text,
+        .Major => f.stats.major = move text,
+        .Severe => f.stats.severe = move text,
+        .Hp => f.stats.hp = move text,
+        .Stress => f.stats.stress = move text,
+        .Modifier => f.stats.modifier = move text,
+        .AttackName => f.stats.attack_name = move text,
+        .Damage => f.stats.damage = move text,
+    }
+}
+
+priv fn whole(label: str, text: str) -> Result<u64, str> {
+    let parsed: Option<u64> = try std.num.parse_u64(text.trim())
+    match parsed {
+        .Some(n) => .Ok(n),
+        .None => .Err("$label must be a whole number."),
+    }
+}
+
+priv fn signed(label: str, text: str) -> Result<i64, str> {
+    let trimmed = text.trim()
+    let digits: str = if trimmed.starts_with("+") { trimmed[1u64..trimmed.len()].clone() } else { trimmed.clone() }
+    let parsed: Option<i64> = try std.num.parse_i64(digits)
+    match parsed {
+        .Some(n) => .Ok(n),
+        .None => .Err("$label must be a whole number."),
+    }
+}
+
+/// Blank means the adversary has no such threshold.
+priv fn threshold(label: str, text: str) -> Result<Option<u64>, str> {
+    if text.trim().is_empty() {
+        .Ok(.None)
+    } else {
+        match web.whole(label, text) {
+            .Ok(n) => .Ok(.Some(n)),
+            .Err(problem) => .Err(problem.clone()),
+        }
+    }
+}
+
+priv fn block(name: str, description: str, s: StatForm) -> Result<domain.StatBlock, str> {
+    let difficulty = web.whole("Difficulty", s.difficulty)?
+    let major = web.threshold("Major threshold", s.major)?
+    let severe = web.threshold("Severe threshold", s.severe)?
+    let hp = web.whole("HP", s.hp)?
+    let stress = web.whole("Stress", s.stress)?
+    let modifier = web.signed("Attack modifier", s.modifier)?
+    let experiences: Vec<domain.Experience> = []
+    for e in s.experiences {
+        let bonus = web.signed("Experience bonus", e.bonus)?
+        experiences.push(domain.Experience { name: e.name.trim().clone(), bonus })
+    }
+    let features: Vec<domain.Feature> = []
+    for f in s.features {
+        let fear_cost = web.whole("Fear cost", f.fear_cost)?
+        features.push(domain.Feature { name: f.name.trim().clone(), kind: f.kind, fear_cost, text: f.text.clone() })
+    }
+    .Ok(domain.StatBlock {
+        name: name.clone(), tier: s.tier, kind: s.kind, description: description.clone(), motives: s.motives.clone(),
+        stat_difficulty: difficulty, major_threshold: major, severe_threshold: severe, hp, stress,
+        attack_modifier: modifier, attack_name: s.attack_name.clone(), attack_range: s.attack_range,
+        damage: s.damage.trim().clone(), damage_type: s.damage_type, experiences: move experiences, features: move features,
+    })
+}
+
+/// The request body that saves the form, or why it cannot be saved.
+pub fn encode(section: Section, f: Form, version: i64) -> Result<str, str> {
+    let name = f.name.trim()
+    match section {
+        .Adversaries => {
+            let data = web.block(name, f.description, f.stats)?
+            if domain.check_stat_block(data) is .Some(problem) { return .Err(problem.clone()) }
+            .Ok(std.json.encode(contract.Write { data: move data, version }))
+        }
+        .Items => {
+            let data = domain.ItemData {
+                name: name.clone(), kind: f.item_kind, description: f.description.clone(),
+                rules_text: f.rules_text.clone(), value: f.value.clone(),
+            }
+            if domain.check_item(data) is .Some(problem) { return .Err(problem.clone()) }
+            .Ok(std.json.encode(contract.Write { data: move data, version }))
+        }
+        .Npcs => {
+            let stats: Option<domain.StatBlock> = .None
+            if f.has_stats { stats = .Some(web.block(name, "", f.stats)?) }
+            let data = domain.NpcData {
+                name: name.clone(), description: f.description.clone(), motivation: f.motivation.clone(),
+                notes: f.notes.clone(), stats: move stats, item_ids: f.item_ids.clone(),
+            }
+            if domain.check_npc(data) is .Some(problem) { return .Err(problem.clone()) }
+            .Ok(std.json.encode(contract.Write { data: move data, version }))
+        }
+    }
+}
+
+priv fn optional_text(n: Option<u64>) -> str {
+    match n {
+        .Some(value) => "$value",
+        .None => "",
+    }
+}
+
+priv fn stat_form(s: domain.StatBlock) -> StatForm {
+    let experiences: Vec<ExperienceForm> = []
+    for e in s.experiences { experiences.push(ExperienceForm { name: e.name.clone(), bonus: "${e.bonus}" }) }
+    let features: Vec<FeatureForm> = []
+    for f in s.features {
+        features.push(FeatureForm { name: f.name.clone(), kind: f.kind, fear_cost: "${f.fear_cost}", text: f.text.clone() })
+    }
+    StatForm {
+        tier: s.tier, kind: s.kind, motives: s.motives.clone(), difficulty: "${s.stat_difficulty}",
+        major: web.optional_text(s.major_threshold), severe: web.optional_text(s.severe_threshold),
+        hp: "${s.hp}", stress: "${s.stress}", modifier: "${s.attack_modifier}", attack_name: s.attack_name.clone(),
+        attack_range: s.attack_range, damage: s.damage.clone(), damage_type: s.damage_type,
+        experiences: move experiences, features: move features,
+    }
+}
+
+priv fn adversary_entry(r: contract.Record<domain.StatBlock>) -> Entry {
+    Entry {
+        id: r.id.clone(), builtin: r.builtin, version: r.version,
+        summary: "Tier ${r.data.tier} ${r.data.kind.label()}",
+        form: Form { name: r.data.name.clone(), description: r.data.description.clone(), stats: web.stat_form(r.data) },
+    }
+}
+
+priv fn item_entry(r: contract.Record<domain.ItemData>) -> Entry {
+    Entry {
+        id: r.id.clone(), builtin: r.builtin, version: r.version,
+        summary: r.data.kind.label(),
+        form: Form {
+            name: r.data.name.clone(), description: r.data.description.clone(), item_kind: r.data.kind,
+            rules_text: r.data.rules_text.clone(), value: r.data.value.clone(),
+        },
+    }
+}
+
+priv fn npc_entry(r: contract.Record<domain.NpcData>) -> Entry {
+    let form = Form {
+        name: r.data.name.clone(), description: r.data.description.clone(), motivation: r.data.motivation.clone(),
+        notes: r.data.notes.clone(), item_ids: r.data.item_ids.clone(),
+    }
+    if r.data.stats is .Some(stats) {
+        form.has_stats = true
+        form.stats = web.stat_form(stats)
+    }
+    Entry { id: r.id.clone(), builtin: r.builtin, version: r.version, summary: "", form: move form }
+}
+
+/// A search reply, and whether more entries match.
+pub fn decode_page(section: Section, body: str) -> Option<(Vec<Entry>, bool)> {
+    let entries: Vec<Entry> = []
+    match section {
+        .Adversaries => {
+            let .Ok(page) = try std.json.decode<contract.Page<domain.StatBlock>>(body) else { return .None }
+            for r in page.items { entries.push(web.adversary_entry(r)) }
+            .Some((move entries, page.more))
+        }
+        .Items => {
+            let .Ok(page) = try std.json.decode<contract.Page<domain.ItemData>>(body) else { return .None }
+            for r in page.items { entries.push(web.item_entry(r)) }
+            .Some((move entries, page.more))
+        }
+        .Npcs => {
+            let .Ok(page) = try std.json.decode<contract.Page<domain.NpcData>>(body) else { return .None }
+            for r in page.items { entries.push(web.npc_entry(r)) }
+            .Some((move entries, page.more))
+        }
+    }
+}
+
+/// A save reply.
+pub fn decode_record(section: Section, body: str) -> Option<Entry> {
+    match section {
+        .Adversaries => {
+            let .Ok(r) = try std.json.decode<contract.Record<domain.StatBlock>>(body) else { return .None }
+            .Some(web.adversary_entry(r))
+        }
+        .Items => {
+            let .Ok(r) = try std.json.decode<contract.Record<domain.ItemData>>(body) else { return .None }
+            .Some(web.item_entry(r))
+        }
+        .Npcs => {
+            let .Ok(r) = try std.json.decode<contract.Record<domain.NpcData>>(body) else { return .None }
+            .Some(web.npc_entry(r))
+        }
+    }
+}

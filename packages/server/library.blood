@@ -1,0 +1,230 @@
+/// Library endpoints. A visitor sees built-in entries and their own, and can change
+/// only their own.
+namespace server
+
+/// A validated entry, ready to store.
+pub struct Draft {
+    pub name: str
+    pub category: str
+    pub tier: i64
+    pub data: str
+    pub version: i64
+}
+
+pub struct Rejection {
+    pub status: u16
+    pub message: str
+}
+
+priv const NO_USER: str = "00000000-0000-0000-0000-000000000000"
+
+pub fn is_section(section: str) -> bool {
+    section == "adversaries" || section == "items" || section == "npcs"
+}
+
+priv fn quota(section: str) -> i64 {
+    if section == "adversaries" { 500 } else { 200 }
+}
+
+priv fn rejected(status: u16, message: str) -> Result<Draft, Rejection> {
+    .Err(Rejection { status, message: message.clone() })
+}
+
+priv fn draft_adversary(body: str) -> Result<Draft, Rejection> {
+    let input = try { std.json.decode<contract.Write<domain.StatBlock>>(body)? } catch {
+        std.json.Bad => return server.rejected(400, "The request is not an adversary."),
+    }
+    let data = input.data.clone()
+    data.name = data.name.trim().clone()
+    if domain.check_stat_block(data) is .Some(problem) { return server.rejected(422, problem) }
+    .Ok(Draft {
+        name: data.name.clone(), category: data.kind.label(), tier: data.tier.to_i64(),
+        data: std.json.encode(data), version: input.version,
+    })
+}
+
+priv fn draft_item(body: str) -> Result<Draft, Rejection> {
+    let input = try { std.json.decode<contract.Write<domain.ItemData>>(body)? } catch {
+        std.json.Bad => return server.rejected(400, "The request is not an item."),
+    }
+    let data = input.data.clone()
+    data.name = data.name.trim().clone()
+    if domain.check_item(data) is .Some(problem) { return server.rejected(422, problem) }
+    .Ok(Draft {
+        name: data.name.clone(), category: data.kind.label(), tier: 0,
+        data: std.json.encode(data), version: input.version,
+    })
+}
+
+priv fn draft_npc(body: str) -> Result<Draft, Rejection> {
+    let input = try { std.json.decode<contract.Write<domain.NpcData>>(body)? } catch {
+        std.json.Bad => return server.rejected(400, "The request is not an NPC."),
+    }
+    let data = input.data.clone()
+    data.name = data.name.trim().clone()
+    if data.stats is .Some(stats) {
+        let named = stats.clone()
+        named.name = data.name.clone()
+        data.stats = .Some(named)
+    }
+    if domain.check_npc(data) is .Some(problem) { return server.rejected(422, problem) }
+    .Ok(Draft { name: data.name.clone(), category: "", tier: 0, data: std.json.encode(data), version: input.version })
+}
+
+pub fn draft(section: str, body: str) -> Result<Draft, Rejection> {
+    if section == "adversaries" {
+        server.draft_adversary(body)
+    } else if section == "items" {
+        server.draft_item(body)
+    } else {
+        server.draft_npc(body)
+    }
+}
+
+priv fn json_response(status: u16, move body: str) -> http.Response {
+    http.Response.text(status, move body).with_content_type("application/json")
+}
+
+/// The stored entry as a `contract.Record`. An NPC lists only items that still exist.
+priv fn record(id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT jsonb_build_object(
+            'id', e.id, 'version', e.version, 'builtin', e.owner_id IS NULL,
+            'data', CASE WHEN e.section = 'npcs' THEN jsonb_set(e.data, '{item_ids}', (
+                SELECT coalesce(jsonb_agg(ref.id ORDER BY ref.position), '[]'::jsonb)
+                FROM jsonb_array_elements_text(e.data -> 'item_ids') WITH ORDINALITY AS ref(id, position)
+                JOIN library_entry i ON i.id::text = lower(ref.id) AND i.section = 'items'
+                    AND (i.owner_id = e.owner_id OR i.owner_id IS NULL)
+            )) ELSE e.data END
+        )::text
+        FROM library_entry e WHERE e.id = (${id}::text)::uuid
+    """.scalar_opt<str>()?
+}
+
+pub fn list_library(req: http.Request, section: str, secure: bool) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let query = try { std.text.from_utf8_slice(req.query())? } catch {
+        std.Malformed => return server.error(400, "The search is not valid."),
+    }
+    let pairs = match try http.parse_query_pairs(query) {
+        .Ok(found) => found,
+        .Err(_) => return server.error(400, "The search is not valid."),
+    }
+    let q = ""
+    let category = ""
+    let tier: i64 = 0
+    for pair in pairs {
+        if pair.0 == "q" {
+            q = pair.1.clone()
+        } else if pair.0 == "category" {
+            category = pair.1.clone()
+        } else if pair.0 == "tier" {
+            let parsed: Option<i64> = try std.num.parse_i64(pair.1)
+            tier = parsed ?? -1
+        }
+    }
+    if q.contains("\0") || category.contains("\0") { return server.error(400, "The search is not valid.") }
+    let session = server.find_session(req)?
+    let owner = if session is .Some(found) { found.user_id.clone() } else { NO_USER.clone() }
+    let limit = contract.PAGE_SIZE.to_i64()
+    let ids = sql"""
+        SELECT id::text AS id FROM library_entry
+        WHERE section = ${section} AND (owner_id IS NULL OR owner_id = (${owner}::text)::uuid)
+            AND (${q}::text = '' OR strpos(lower(name), lower(${q}::text)) > 0)
+            AND (${category}::text = '' OR category = ${category}::text)
+            AND (${tier}::bigint = 0 OR tier = ${tier}::bigint)
+        ORDER BY lower(name), id
+        LIMIT ${limit} + 1
+    """.query_as<IdRow>()?
+    let more = ids.len() > contract.PAGE_SIZE
+    let out = "{\"items\":["
+    let n: u64 = 0u64
+    for row in ids {
+        if n == contract.PAGE_SIZE { break }
+        if server.record(row.id)? is .Some(found) {
+            if n > 0u64 { out.push(",") }
+            out.push(found)
+            n += 1u64
+        }
+    }
+    out.push(if more { "],\"more\":true}" } else { "],\"more\":false}" })
+    let response = server.json_response(200, move out)
+    match move session {
+        .Some(found) => server.with_session_cookie(move response, found.token, secure),
+        .None => response,
+    }
+}
+
+@derive(sql.Row)
+priv struct IdRow {
+    id: str,
+}
+
+priv fn stored(status: u16, id: str) -> http.Response needs { sql.Db } fails { sql.Error } {
+    match server.record(id)? {
+        .Some(body) => server.json_response(status, body.clone()),
+        .None => server.error(404, "No such entry."),
+    }
+}
+
+pub fn create_entry(req: http.Request, section: str, secure: bool) -> http.Response needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let .Some(text) = server.body_text(req) else { return server.error(400, "The request is not valid UTF-8.") }
+    let draft = match server.draft(section, text) {
+        .Ok(found) => found,
+        .Err(no) => return server.error(no.status, no.message),
+    }
+    let session: server.Session = match move server.find_session(req)? {
+        .Some(found) => move found,
+        .None => {
+            let .Some(created) = server.create_guest()? else { return server.error(429, "Too many new visitors. Try again in a minute.") }
+            move created
+        }
+    }
+    let owned = sql"SELECT count(*) FROM library_entry WHERE owner_id = (${session.user_id}::text)::uuid AND section = ${section}".scalar<i64>()?
+    if owned >= server.quota(section) { return server.error(403, "You have reached the limit for this part of your library.") }
+    let row = sql"""
+        INSERT INTO library_entry(owner_id, section, name, category, tier, data)
+        VALUES ((${session.user_id}::text)::uuid, ${section}, ${draft.name}, ${draft.category}, ${draft.tier}::bigint, (${draft.data}::text)::jsonb)
+        RETURNING id::text AS id
+    """.returning_one<IdRow>()?
+    server.with_session_cookie(server.stored(201, row.id)?, session.token, secure)
+}
+
+/// Explains why a write by this user matched nothing.
+priv fn refusal(section: str, id: str, owner: str) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let builtin = sql"SELECT count(*) FROM library_entry WHERE id = (${id}::text)::uuid AND section = ${section} AND owner_id IS NULL".scalar<i64>()?
+    if builtin == 1 { return server.error(403, "Built-in entries are read-only.") }
+    let own = sql"SELECT count(*) FROM library_entry WHERE id = (${id}::text)::uuid AND section = ${section} AND owner_id = (${owner}::text)::uuid".scalar<i64>()?
+    if own == 1 { server.error(409, "This entry was changed elsewhere.") } else { server.error(404, "No such entry.") }
+}
+
+pub fn update_entry(req: http.Request, section: str, id: str, secure: bool) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let .Some(text) = server.body_text(req) else { return server.error(400, "The request is not valid UTF-8.") }
+    let draft = match server.draft(section, text) {
+        .Ok(found) => found,
+        .Err(no) => return server.error(no.status, no.message),
+    }
+    let .Some(session) = server.find_session(req)? else { return server.error(401, "Your guest session has ended.") }
+    let updated = sql"""
+        UPDATE library_entry SET name = ${draft.name}, category = ${draft.category}, tier = ${draft.tier}::bigint,
+            data = (${draft.data}::text)::jsonb, version = version + 1, updated_at = now()
+        WHERE id = (${id}::text)::uuid AND section = ${section}
+            AND owner_id = (${session.user_id}::text)::uuid AND version = ${draft.version}
+        RETURNING id::text AS id
+    """.returning_opt<IdRow>()?
+    match move updated {
+        .Some(row) => server.with_session_cookie(server.stored(200, row.id)?, session.token, secure),
+        .None => server.refusal(section, id, session.user_id)?,
+    }
+}
+
+pub fn delete_entry(req: http.Request, section: str, id: str, secure: bool) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let .Some(session) = server.find_session(req)? else { return server.error(401, "Your guest session has ended.") }
+    let deleted = sql"DELETE FROM library_entry WHERE id = (${id}::text)::uuid AND section = ${section} AND owner_id = (${session.user_id}::text)::uuid".exec()?
+    if deleted == 0 { return server.refusal(section, id, session.user_id)? }
+    server.with_session_cookie(http.Response.status(204), session.token, secure)
+}
+
+pub fn about() -> http.Response needs { sql.Db } fails { sql.Error } {
+    let builtins = sql"SELECT count(*) FROM library_entry WHERE owner_id IS NULL".scalar<i64>()?
+    http.Response.json<contract.About>(200, contract.About { srd_loaded: builtins > 0 })
+}

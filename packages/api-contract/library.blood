@@ -1,0 +1,34 @@
+/// The library API: `/api/library/{adversaries|items|npcs}`. The data of an entry is
+/// `domain.StatBlock`, `domain.ItemData` or `domain.NpcData` respectively.
+namespace contract
+
+/// Most entries one search returns.
+pub const PAGE_SIZE: u64 = 200u64
+
+@derive(std.Json, Eq, Show)
+pub struct Record<T> {
+    pub id: str,
+    pub data: T,
+    /// Built-in entries are read-only.
+    pub builtin: bool,
+    pub version: i64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Page<T> {
+    pub items: Vec<Record<T>>,
+    /// Whether more entries match than were returned.
+    pub more: bool,
+}
+
+/// The body of a create or update. A new entry has version 0.
+@derive(std.Json, Eq, Show)
+pub struct Write<T> {
+    pub data: T,
+    pub version: i64,
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct About {
+    pub srd_loaded: bool,
+}

@@ -57,6 +57,28 @@ try {
     Check 'another guest can save' ((Request POST '/api/encounters' $bob '{"name":"Bridge","notes":""}').Status -eq 201)
     Check 'and sees only their own' ((Request GET '/api/encounters' $bob).Text -notlike "*$id*")
     Check 'and cannot change yours' ((Request PUT "/api/encounters/$id" $bob '{"name":"mine","notes":"","version":2}').Status -eq 404)
+
+    # Library
+    $toad = '{"data":{"name":"Smoke Toad","tier":2,"kind":"Skulk","stat_difficulty":12,"major_threshold":6,"severe_threshold":11,"hp":4,"stress":2,"attack_modifier":1,"attack_name":"Tongue","attack_range":"Close","damage":"1d8+2","damage_type":"Physical"},"version":0}'
+    $made = Request POST '/api/library/adversaries' $alice $toad
+    Check 'a custom adversary can be created' ($made.Status -eq 201 -and $made.Text -like '*Smoke Toad*')
+    $toadId = ($made.Text | ConvertFrom-Json).id
+    Check 'and found by name, tier and type' ((Request GET '/api/library/adversaries?q=moke%20to&tier=2&category=Skulk' $alice).Text -like "*$toadId*")
+    Check 'but not under another tier' ((Request GET '/api/library/adversaries?q=Smoke&tier=1' $alice).Text -notlike "*$toadId*")
+    Check 'another guest cannot see it' ((Request GET '/api/library/adversaries?q=Smoke' $bob).Text -notlike "*$toadId*")
+    Check 'or change it' ((Request PUT "/api/library/adversaries/$toadId" $bob ($toad -replace '"version":0', '"version":1')).Status -eq 404)
+    Check 'or delete it' ((Request DELETE "/api/library/adversaries/$toadId" $bob).Status -eq 404)
+    Check 'an invalid adversary is refused' ((Request POST '/api/library/adversaries' $alice ($toad -replace '"tier":2', '"tier":9')).Status -eq 422)
+    Check 'a library write without the CSRF header is refused' ((Request DELETE "/api/library/adversaries/$toadId" $alice -NoCsrf).Status -eq 403)
+    Check 'a stale library update is refused' ((Request PUT "/api/library/adversaries/$toadId" $alice ($toad -replace '"version":0', '"version":7')).Status -eq 409)
+
+    $item = Request POST '/api/library/items' $alice '{"data":{"name":"Rope","kind":"Loot","description":"","rules_text":"","value":""},"version":0}'
+    $itemId = ($item.Text | ConvertFrom-Json).id
+    $npc = Request POST '/api/library/npcs' $alice "{`"data`":{`"name`":`"Ferry woman`",`"description`":`"`",`"motivation`":`"`",`"notes`":`"`",`"item_ids`":[`"$itemId`"]},`"version`":0}"
+    Check 'an NPC can carry an item' ($npc.Status -eq 201 -and $npc.Text -like "*$itemId*")
+    Check 'a deleted item leaves the NPC' ((Request DELETE "/api/library/items/$itemId" $alice).Status -eq 204 -and (Request GET '/api/library/npcs' $alice).Text -notlike "*$itemId*")
+    Check 'the adversary can be deleted' ((Request DELETE "/api/library/adversaries/$toadId" $alice).Status -eq 204)
+    Check 'the about page data is served' ((Request GET '/api/about').Text -like '*srd_loaded*')
 } finally {
     Remove-Item -Recurse -Force $dir
 }

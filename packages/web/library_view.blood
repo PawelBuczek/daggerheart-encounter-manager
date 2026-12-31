@@ -1,0 +1,325 @@
+/// The adversary, item and NPC screens.
+namespace web
+
+priv struct Choice {
+    label: str
+    active: bool
+    msg: Msg
+}
+
+/// Rows of equally wide buttons of which the active one is highlighted.
+pub fn choices(mut v: ui.View<Msg>, st: Styles, key: str, per_row: u64, options: Vec<Choice>) {
+    v.col(key, ui.Box { h: .Hug, gap: 6.0 }) { v =>
+        for r in 0..(options.len() + per_row - 1u64) / per_row {
+            v.row_at("row", r, ui.Box { h: .Hug, gap: 6.0 }) { v =>
+                for i in r * per_row..(r + 1u64) * per_row {
+                    if i < options.len() {
+                        let style = if options[i].active { st.primary } else { st.button }
+                        v.button_box(options[i].label, options[i].label, .Fill, .Hug, style, options[i].msg.clone())
+                    } else {
+                        v.spacer_styled("gap$i", .Fill, .Hug, st.text)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn label(mut v: ui.View<Msg>, st: Styles, key: str, text: str) {
+    v.text_box(key, text, .Fill, .Hug, st.muted)
+}
+
+priv fn line(mut v: ui.View<Msg>, st: Styles, key: str, text: str) {
+    v.text_box(key, text, .Fill, .Hug, st.text)
+}
+
+priv fn input(mut v: ui.View<Msg>, st: Styles, form: Form, field: Field, key: str, title: str) {
+    let spec = ui.FieldSpec { h: .Fixed { pt: 40.0 }, style: st.field }
+    v.col(key, ui.Box { h: .Hug, gap: 4.0 }) { v =>
+        v.text_box("label", title, .Fill, .Hug, st.muted)
+        let value = form.text(field)
+        v.field("value", title, value, spec, |move text| .Library(.Set(field, move text)))
+    }
+}
+
+priv fn draw_tiers(shelf: Shelf, mut v: ui.View<Msg>, st: Styles) {
+    web.label(mut v, st, "tier-label", "Tier")
+    let options: Vec<Choice> = []
+    for tier in 1u64..=4u64 {
+        options.push(Choice { label: "$tier", active: shelf.form.stats.tier == tier, msg: .Library(.SetTier(tier)) })
+    }
+    web.choices(mut v, st, "tiers", 4u64, options)
+}
+
+priv fn draw_experiences(shelf: Shelf, mut v: ui.View<Msg>, st: Styles) {
+    let spec = ui.FieldSpec { h: .Fixed { pt: 40.0 }, style: st.field }
+    web.label(mut v, st, "experiences-label", "Experiences: name and bonus")
+    for i in 0..shelf.form.stats.experiences.len() {
+        v.col_at("experience", i, ui.Box { h: .Hug, gap: 6.0 }) { v =>
+            v.field("name", "Experience name", shelf.form.stats.experiences[i].name, spec, |move text| .Library(.SetExperienceName(i, move text)))
+            v.field("bonus", "Experience bonus", shelf.form.stats.experiences[i].bonus, spec, |move text| .Library(.SetExperienceBonus(i, move text)))
+            v.button_styled("remove", "Remove experience", st.button, .Library(.RemoveExperience(i)))
+        }
+    }
+    v.button_styled("add-experience", "Add experience", st.button, .Library(.AddExperience))
+}
+
+priv fn draw_features(shelf: Shelf, mut v: ui.View<Msg>, st: Styles) {
+    let spec = ui.FieldSpec { h: .Fixed { pt: 40.0 }, style: st.field }
+    web.label(mut v, st, "features-label", "Features")
+    for i in 0..shelf.form.stats.features.len() {
+        v.col_at("feature", i, ui.Box { h: .Hug, gap: 6.0, style: st.panel }) { v =>
+            v.text_box("name-label", "Feature name", .Fill, .Hug, st.muted)
+            v.field("name", "Feature name", shelf.form.stats.features[i].name, spec, |move text| .Library(.SetFeatureName(i, move text)))
+            let options: Vec<Choice> = []
+            for kind in [domain.FeatureKind.Action, .Reaction, .Passive] {
+                options.push(Choice { label: kind.label(), active: shelf.form.stats.features[i].kind == kind, msg: .Library(.SetFeatureKind(i, kind)) })
+            }
+            web.choices(mut v, st, "kind", 3u64, options)
+            v.text_box("fear-label", "Fear cost", .Fill, .Hug, st.muted)
+            v.field("fear", "Fear cost", shelf.form.stats.features[i].fear_cost, spec, |move text| .Library(.SetFeatureFear(i, move text)))
+            v.text_box("text-label", "Rules text", .Fill, .Hug, st.muted)
+            v.field("text", "Feature rules text", shelf.form.stats.features[i].text, spec, |move text| .Library(.SetFeatureText(i, move text)))
+            v.button_styled("remove", "Remove feature", st.button, .Library(.RemoveFeature(i)))
+        }
+    }
+    v.button_styled("add-feature", "Add feature", st.button, .Library(.AddFeature))
+}
+
+priv fn draw_stats(shelf: Shelf, mut v: ui.View<Msg>, st: Styles) {
+    let form = shelf.form.clone()
+    web.draw_tiers(shelf, mut v, st)
+    web.label(mut v, st, "type-label", "Type")
+    let types: Vec<Choice> = []
+    for kind in domain.adversary_types() {
+        types.push(Choice { label: kind.label(), active: form.stats.kind == kind, msg: .Library(.SetType(kind)) })
+    }
+    web.choices(mut v, st, "types", if v.width() < NARROW { 3u64 } else { 5u64 }, types)
+    web.input(mut v, st, form, .Motives, "motives", "Motives and tactics")
+    let cols: u64 = 2u64
+    for r in 0..3u64 {
+        v.row_at("numbers", r, ui.Box { h: .Hug, gap: 8.0 }) { v =>
+            for i in r * cols..(r + 1u64) * cols {
+                v.col_at("number", i, ui.Box { w: .Fill, h: .Hug }) { v =>
+                    if i == 0u64 {
+                        web.input(mut v, st, form, .Difficulty, "difficulty", "Difficulty")
+                    } else if i == 1u64 {
+                        web.input(mut v, st, form, .Modifier, "modifier", "Attack modifier")
+                    } else if i == 2u64 {
+                        web.input(mut v, st, form, .Major, "major", "Major threshold")
+                    } else if i == 3u64 {
+                        web.input(mut v, st, form, .Severe, "severe", "Severe threshold")
+                    } else if i == 4u64 {
+                        web.input(mut v, st, form, .Hp, "hp", "HP")
+                    } else {
+                        web.input(mut v, st, form, .Stress, "stress", "Stress")
+                    }
+                }
+            }
+        }
+    }
+    web.input(mut v, st, form, .AttackName, "attack", "Standard attack")
+    web.input(mut v, st, form, .Damage, "damage", "Damage dice, for example 1d8+2")
+    web.label(mut v, st, "range-label", "Range")
+    let ranges: Vec<Choice> = []
+    for range in domain.attack_ranges() {
+        ranges.push(Choice { label: range.label(), active: form.stats.attack_range == range, msg: .Library(.SetRange(range)) })
+    }
+    web.choices(mut v, st, "ranges", if v.width() < NARROW { 3u64 } else { 5u64 }, ranges)
+    web.label(mut v, st, "damage-type-label", "Damage type")
+    let kinds: Vec<Choice> = []
+    for kind in [domain.DamageType.Physical, .Magic] {
+        kinds.push(Choice { label: kind.label(), active: form.stats.damage_type == kind, msg: .Library(.SetDamageType(kind)) })
+    }
+    web.choices(mut v, st, "damage-types", 2u64, kinds)
+    web.draw_experiences(shelf, mut v, st)
+    web.draw_features(shelf, mut v, st)
+}
+
+priv fn draw_npc_items(s: Model, shelf: Shelf, mut v: ui.View<Msg>, st: Styles) {
+    web.label(mut v, st, "items-label", "Carried items")
+    if s.item_names.is_empty() { web.line(mut v, st, "no-items", "Create items in the Items tab to give them to an NPC.") }
+    for item in s.item_names {
+        let id = item.id.clone()
+        if shelf.form.item_ids.contains(id) {
+            let text = "Remove ${item.name}"
+            v.button_styled(item.id, text, st.primary, .Library(.RemoveItem(id.clone())))
+        } else {
+            let text = "Add ${item.name}"
+            v.button_styled(item.id, text, st.button, .Library(.AddItem(id.clone())))
+        }
+    }
+}
+
+priv fn draw_form(s: Model, shelf: Shelf, mut v: ui.View<Msg>, st: Styles) {
+    let form = shelf.form.clone()
+    web.input(mut v, st, form, .Name, "name", "Name")
+    web.input(mut v, st, form, .Description, "description", "Description")
+    match shelf.section {
+        .Adversaries => web.draw_stats(shelf, mut v, st),
+        .Items => {
+            web.label(mut v, st, "kind-label", "Kind")
+            let kinds: Vec<Choice> = []
+            for kind in domain.item_kinds() {
+                kinds.push(Choice { label: kind.label(), active: form.item_kind == kind, msg: .Library(.SetItemKind(kind)) })
+            }
+            web.choices(mut v, st, "kinds", 2u64, kinds)
+            web.input(mut v, st, form, .RulesText, "rules", "Rules text")
+            web.input(mut v, st, form, .Value, "value", "Value")
+        }
+        .Npcs => {
+            web.input(mut v, st, form, .Motivation, "motivation", "Motivation")
+            web.input(mut v, st, form, .Notes, "notes", "Notes")
+            web.draw_npc_items(s, shelf, mut v, st)
+            let text = if form.has_stats { "Remove the stat block" } else { "Add a stat block" }
+            v.button_styled("stats", text, st.button, .Library(.ToggleStats))
+            if form.has_stats { web.draw_stats(shelf, mut v, st) }
+        }
+    }
+}
+
+priv fn with_sign(number: str) -> str {
+    if number.starts_with("-") { number.clone() } else { "+$number" }
+}
+
+/// A built-in adversary, which can be read and copied but not changed.
+priv fn draw_stat_block(form: Form, mut v: ui.View<Msg>, st: Styles, width: f32) {
+    let s = form.stats.clone()
+    v.text_box("name", form.name, .Fill, .Hug, st.title)
+    web.line(mut v, st, "type", "Tier ${s.tier} ${s.kind.label()}")
+    web.paragraph(mut v, "description", form.description, width, st.text)
+    web.paragraph(mut v, "motives", "Motives and tactics: ${s.motives}", width, st.text)
+    let major = if s.major.is_empty() { "none" } else { s.major.clone() }
+    let severe = if s.severe.is_empty() { "none" } else { s.severe.clone() }
+    web.line(mut v, st, "defence", "Difficulty ${s.difficulty} · Thresholds $major/$severe")
+    web.line(mut v, st, "tracks", "HP ${s.hp} · Stress ${s.stress}")
+    let attack = "${s.attack_name} (${s.attack_range.label()}): modifier ${web.with_sign(s.modifier)}, ${s.damage} ${s.damage_type.label()}"
+    web.paragraph(mut v, "attack", attack, width, st.text)
+    for i in 0..s.experiences.len() {
+        let e = s.experiences[i].clone()
+        v.col_at("experience", i, ui.Box { h: .Hug }) { v =>
+            web.paragraph(mut v, "text", "Experience: ${e.name} ${web.with_sign(e.bonus)}", width, st.text)
+        }
+    }
+    for i in 0..s.features.len() {
+        let f = s.features[i].clone()
+        v.col_at("feature", i, ui.Box { h: .Hug, gap: 2.0 }) { v =>
+            let fear = if f.fear_cost == "0" { "" } else { " (${f.fear_cost} Fear)" }
+            web.paragraph(mut v, "title", "${f.name} - ${f.kind.label()}$fear", width, st.text)
+            web.paragraph(mut v, "text", f.text, width, st.muted)
+        }
+    }
+}
+
+priv fn draw_entry(s: Model, shelf: Shelf, mut v: ui.View<Msg>, st: Styles, narrow: bool) {
+    // Page and panel padding, and in the wide layout the list column beside the editor.
+    let width = v.width() - 56.0 - if narrow { 0.0 } else { 292.0 }
+    v.col("editor", ui.Box { style: st.panel, gap: 10.0, h: .Hug }) { v =>
+        if narrow { v.button_styled("back", "Back to the list", st.button, .Library(.Back)) }
+        if !shelf.open {
+            web.label(mut v, st, "hint", "Choose an entry, or create a new one.")
+        } else if shelf.builtin {
+            web.draw_stat_block(shelf.form, mut v, st, width)
+            v.button_styled("duplicate", "Copy to my library", st.primary, .Library(.Duplicate))
+        } else {
+            v.text("heading", if shelf.selected.is_empty() { "New entry" } else { "Edit entry" }, st.title)
+            web.draw_form(s, shelf, mut v, st)
+            v.row("actions", ui.Box { h: .Hug, gap: 8.0 }) { v =>
+                v.button_styled("save", "Save", st.primary, .Library(.Save))
+                if shelf.dirty() { v.button_styled("discard", "Discard", st.button, .Library(.Discard)) }
+                if !shelf.selected.is_empty() && !shelf.confirming {
+                    v.button_styled("delete", "Delete", st.button, .Library(.Delete))
+                }
+            }
+            if shelf.confirming {
+                v.row("confirm", ui.Box { h: .Hug, gap: 8.0 }) { v =>
+                    v.button_styled("confirm-delete", "Delete for good", st.primary, .Library(.ConfirmDelete))
+                    v.button_styled("keep", "Keep it", st.button, .Library(.CancelDelete))
+                }
+            }
+        }
+        let state = if !shelf.status.is_empty() { shelf.status } else if shelf.dirty() { "Unsaved changes." } else { "" }
+        web.line(mut v, st, "status", state)
+    }
+}
+
+priv fn draw_results(shelf: Shelf, mut v: ui.View<Msg>, st: Styles) {
+    let spec = ui.FieldSpec { h: .Fixed { pt: 40.0 }, style: st.field }
+    v.col("list", ui.Box { style: st.panel, gap: 8.0, h: .Hug }) { v =>
+        let title = match shelf.section {
+            .Adversaries => "New adversary",
+            .Items => "New item",
+            .Npcs => "New NPC",
+        }
+        v.button_styled("new", title, st.primary, .Library(.New))
+        v.button_styled("reload", "Reload", st.button, .Library(.Refresh))
+        web.label(mut v, st, "search-label", "Search by name")
+        v.field("search", "Search by name", shelf.query, spec, |move text| .Library(.Search(move text)))
+        if shelf.section == .Adversaries {
+            let tiers: Vec<Choice> = [Choice { label: "All", active: shelf.tier == 0u64, msg: .Library(.FilterTier(0u64)) }]
+            for tier in 1u64..=4u64 {
+                tiers.push(Choice { label: "T$tier", active: shelf.tier == tier, msg: .Library(.FilterTier(tier)) })
+            }
+            web.choices(mut v, st, "tier-filter", 5u64, tiers)
+        }
+        if shelf.section != .Npcs {
+            let labels: Vec<str> = []
+            if shelf.section == .Adversaries {
+                for kind in domain.adversary_types() { labels.push(kind.label()) }
+            } else {
+                for kind in domain.item_kinds() { labels.push(kind.label()) }
+            }
+            let options: Vec<Choice> = [Choice { label: "Any kind", active: shelf.category.is_empty(), msg: .Library(.FilterCategory("")) }]
+            for name in labels {
+                options.push(Choice { label: name.clone(), active: shelf.category == name, msg: .Library(.FilterCategory(name.clone())) })
+            }
+            web.choices(mut v, st, "kind-filter", 2u64, options)
+        }
+        if shelf.entries.is_empty() {
+            web.label(mut v, st, "empty", if shelf.loading { "Loading…" } else { "Nothing found." })
+        }
+        for entry in shelf.entries {
+            let style = if entry.id == shelf.selected { st.primary } else { st.button }
+            let title = entry.form.name.clone()
+            if !entry.summary.is_empty() {
+                title.push(" · ")
+                title.push(entry.summary)
+            }
+            if entry.builtin { title.push(" · built-in") }
+            v.button_styled(entry.id, title, style, .Library(.Choose(entry.id.clone())))
+        }
+        if shelf.more { web.label(mut v, st, "more", "More entries match. Narrow the search.") }
+    }
+}
+
+/// Below `NARROW` the list and the editor take turns.
+pub fn draw_library(s: Model, section: Section, mut v: ui.View<Msg>, st: Styles, narrow: bool) {
+    let at = section.index()
+    if narrow {
+        if s.shelves[at].open {
+            web.draw_entry(s, s.shelves[at], mut v, st, true)
+        } else {
+            web.draw_results(s.shelves[at], mut v, st)
+        }
+    } else {
+        v.row("columns", ui.Box { h: .Hug, gap: 12.0 }) { v =>
+            v.col("left", ui.Box { w: .Fixed { pt: 280.0 }, h: .Hug }) { v => web.draw_results(s.shelves[at], mut v, st) }
+            v.col("right", ui.Box { w: .Fill, h: .Hug }) { v => web.draw_entry(s, s.shelves[at], mut v, st, false) }
+        }
+    }
+}
+
+/// The attribution the Daggerheart community licence asks for.
+pub fn draw_about(s: Model, mut v: ui.View<Msg>, st: Styles) {
+    let width = v.width() - 56.0
+    v.col("about", ui.Box { style: st.panel, gap: 8.0, h: .Hug }) { v =>
+        web.paragraph(mut v, "what", "A tool for preparing Daggerheart encounters. It is not an official product and is not endorsed by Darrington Press.", width, st.text)
+        if s.srd_loaded {
+            web.paragraph(mut v, "attribution", "This product includes materials from the Daggerheart System Reference Document 2.0, © Critical Role, LLC. under the terms of the Darrington Press Community Gaming (DPCGL) License. More information can be found at https://www.daggerheart.com. There are no previous modifications by others.", width, st.text)
+            web.paragraph(mut v, "license", "License: https://darringtonpress.com/license/", width, st.text)
+            web.paragraph(mut v, "changes", "The material was converted into this application's format.", width, st.text)
+        } else {
+            web.line(mut v, st, "none", "No built-in content is loaded.")
+        }
+    }
+}

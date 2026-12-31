@@ -1,0 +1,39 @@
+namespace domain
+
+priv fn block() -> StatBlock {
+    StatBlock {
+        name: "Mud Toad", tier: 1u64, kind: .Standard, stat_difficulty: 11u64,
+        major_threshold: .Some(5u64), severe_threshold: .Some(9u64), hp: 4u64, stress: 2u64,
+        attack_modifier: 1, attack_name: "Tongue", attack_range: .Close, damage: "1d8+2", damage_type: .Physical,
+    }
+}
+
+test "damage is dice with an optional modifier, or a flat number" {
+    for good in ["3", "1d8", "2d12+4", "1d6-1"] { assert domain.is_damage(good) }
+    for bad in ["", "d8", "1d", "1d8+", "1d8 + 2", "1d8phy", "1000d6"] { assert !domain.is_damage(bad) }
+}
+
+test "a stat block is checked field by field" {
+    assert domain.check_stat_block(domain.block()) == .None
+    let s = domain.block()
+    s.tier = 5u64
+    assert domain.check_stat_block(s) == .Some("Tier must be from 1 to 4.")
+    s = domain.block()
+    s.severe_threshold = .Some(4u64)
+    assert domain.check_stat_block(s).is_some()
+    s = domain.block()
+    s.features = [Feature { name: "", kind: .Passive, text: "x" }]
+    assert domain.check_stat_block(s) == .Some("Feature name is required.")
+}
+
+test "a misspelled stat block key is refused" {
+    let text = std.json.encode(domain.block())
+    assert std.json.decode<StatBlock>(text)? == domain.block()
+    let typo = text.replace("major_threshold", "major_treshold")
+    assert (try std.json.decode<StatBlock>(typo)).is_err()
+}
+
+test "an NPC item reference must be an id" {
+    let npc = NpcData { name: "Ada", description: "", motivation: "", notes: "", stats: .None, item_ids: ["sword"] }
+    assert domain.check_npc(npc) == .Some("An item reference is not valid.")
+}
