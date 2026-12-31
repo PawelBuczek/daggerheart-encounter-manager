@@ -64,6 +64,18 @@ Done on 31 December 2026. A guest builds an encounter from library adversaries, 
 - NPCs cannot be added to an encounter.
 - A long encounter is one long page, and text fields are still single-line.
 
+## Phase 5 notes
+
+Done on 31 December 2026. A guest starts a run from a saved encounter, tracks Fear, HP, stress, armor, Hope, conditions, spotlight and defeat, and resumes it after a reload. This is the first usable version.
+
+- A run copies the stat blocks and the party when it starts, so later edits and deletions do not change it. Heroes and encounters therefore need no soft delete for runs.
+- Every change is saved at once. A failed save keeps the change on screen with a retry button; it is lost if the page is closed first.
+- Undo goes back up to 50 changes and is forgotten on reload.
+- Items carried by adversaries, loot and encounter notes are not copied into the run.
+- Attack and features show only for the combatant with the spotlight.
+- A run holds at most 100 combatants, and a user at most 50 runs.
+- Not tried: a full-length fight at a table, a real tablet, or a narrow screen.
+
 ## Testing
 
 - `domain`: unit and property tests, especially the challenge calculation and override merging.

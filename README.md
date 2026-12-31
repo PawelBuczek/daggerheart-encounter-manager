@@ -1,6 +1,6 @@
 # Daggerheart encounter manager
 
-A web-based encounter manager written in [Blood](https://github.com/anomalyco/blood). The plan is in [plan/](plan/0_PlanOverview.md). So far a guest can build encounters (adversaries with per-encounter changes, loot, notes and a battle point budget), keep a party of hero sheets, and keep a library of adversaries, items and NPCs.
+A web-based encounter manager written in [Blood](https://github.com/anomalyco/blood). The plan is in [plan/](plan/0_PlanOverview.md). So far a guest can build encounters (adversaries with per-encounter changes, loot, notes and a battle point budget), run them live, keep a party of hero sheets, and keep a library of adversaries, items and NPCs.
 
 ## Layout
 
