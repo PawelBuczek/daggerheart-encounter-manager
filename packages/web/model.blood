@@ -41,17 +41,12 @@ pub fn Tab.section(t: Tab) -> Option<Section> {
 
 pub enum Msg {
     Show(Tab)
+    /// Goes to the section of the tab, or on the encounter tab to the open stat form.
     Library(LibraryMsg)
-    New
-    Select(str)
-    SetName(str)
-    SetNotes(str)
-    Save
-    Discard
-    Reload
+    Encounter(EncounterMsg)
 }
 
-/// An item an NPC can carry.
+/// An item an NPC or an adversary can carry, or that can be loot.
 pub struct ItemName {
     pub id: str
     pub name: str
@@ -65,85 +60,18 @@ pub struct Model {
     ]
     pub item_names: Vec<ItemName> = []
     pub srd_loaded: bool = false
-    pub items: Vec<contract.Encounter> = []
-    /// Id of the encounter in the editor, empty for one not saved yet.
-    pub selected: str = ""
-    pub name: str = ""
-    pub notes: str = ""
-    pub version: i64 = 0
-    pub dirty: bool = false
-    pub saving: bool = false
-    pub status: str = ""
+    pub builder: Builder = Builder {}
     pub outbox: Vec<HostRequest> = []
 }
 
 pub fn start() -> Model {
     let model = Model {}
-    web.request_list(mut model)
+    web.switch_tab(mut model, .Encounters)
     model
 }
 
 priv fn request(mut s: Model, method: str, path: str, tag: str, body: str) {
     s.outbox.push(HostRequest { method: method.clone(), path: path.clone(), tag: tag.clone(), body: body.clone() })
-}
-
-priv fn request_list(mut s: Model) {
-    web.request(mut s, "GET", "/api/encounters", "list", "")
-    s.status = "Loading…"
-}
-
-priv fn find(s: Model, id: str) -> Option<u64> {
-    for i in 0..s.items.len() {
-        if s.items.get_view(i) is .Some(item) && item.id == id { return .Some(i) }
-    }
-    .None
-}
-
-/// Puts the server's copy of the selected encounter into the editor.
-priv fn show_selected(mut s: Model) {
-    s.name = ""
-    s.notes = ""
-    s.version = 0
-    s.dirty = false
-    if web.find(s, s.selected) is .Some(i) && s.items.get_view(i) is .Some(item) {
-        s.name = item.name.clone()
-        s.notes = item.notes.clone()
-        s.version = item.version
-    } else {
-        s.selected = ""
-    }
-}
-
-/// Switches the editor, unless that would lose unsent text.
-priv fn open(mut s: Model, move id: str) {
-    if s.saving {
-        s.status = "Saving, one moment."
-    } else if s.dirty {
-        s.status = "Save or discard your changes first."
-    } else {
-        s.selected = move id
-        web.show_selected(mut s)
-        s.status = ""
-    }
-}
-
-priv fn save(mut s: Model) {
-    if s.saving { return }
-    let name = s.name.trim()
-    if domain.check_encounter(name, s.notes) is .Some(problem) {
-        s.status = problem.message()
-        return
-    }
-    if s.selected.is_empty() {
-        let body = std.json.encode(contract.NewEncounter { name: move name, notes: s.notes.clone() })
-        web.request(mut s, "POST", "/api/encounters", "save", body)
-    } else {
-        let body = std.json.encode(contract.EncounterUpdate { name: move name, notes: s.notes.clone(), version: s.version })
-        let path = "/api/encounters/${s.selected}"
-        web.request(mut s, "PUT", path, "save", body)
-    }
-    s.saving = true
-    s.status = "Saving…"
 }
 
 pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
@@ -157,30 +85,13 @@ pub fn update(mut s: Model, move msg: Msg) {
         .Library(change) => {
             if s.tab.section() is .Some(section) {
                 web.update_shelf(mut s.shelves[section.index()], move change, mut s.outbox)
+            } else if s.tab == .Encounters {
+                web.edit_stats(mut s.builder, move change, mut s.outbox)
             }
         }
-        .New => web.open(mut s, ""),
-        .Select(id) => web.open(mut s, move id),
-        .SetName(text) => {
-            s.name = move text
-            s.dirty = true
-        }
-        .SetNotes(text) => {
-            s.notes = move text
-            s.dirty = true
-        }
-        .Save => web.save(mut s),
-        .Discard => {
-            if !s.saving {
-                web.show_selected(mut s)
-                s.status = "Changes discarded."
-            }
-        }
-        .Reload => {
-            if !s.saving {
-                s.dirty = false
-                web.request_list(mut s)
-            }
+        .Encounter(change) => {
+            let party = web.party_of(s.shelves[Section.Heroes.index()])
+            web.update_builder(mut s.builder, move change, party, mut s.outbox)
         }
     }
 }
@@ -198,37 +109,6 @@ pub fn failure_text(response: HostResponse) -> str {
     }
 }
 
-priv fn listed(mut s: Model, body: str) {
-    match try std.json.decode<contract.EncounterList>(body) {
-        .Ok(list) => {
-            s.items = []
-            for item in list.items { s.items.push(item.clone()) }
-            // Text typed while the list was loading stays.
-            if !s.dirty { web.show_selected(mut s) }
-            s.status = ""
-        }
-        .Err(_) => s.status = "The server sent a reply this page does not understand.",
-    }
-}
-
-priv fn saved(mut s: Model, body: str) {
-    match try std.json.decode<contract.Encounter>(body) {
-        .Ok(item) => {
-            // The editor cannot switch while saving, so the reply belongs to it.
-            s.selected = item.id.clone()
-            s.version = item.version
-            s.dirty = s.name.trim() != item.name || s.notes != item.notes
-            let rest: Vec<contract.Encounter> = [item.clone()]
-            for other in s.items {
-                if other.id != item.id { rest.push(other.clone()) }
-            }
-            s.items = move rest
-            s.status = "Saved."
-        }
-        .Err(_) => s.status = "The server sent a reply this page does not understand.",
-    }
-}
-
 /// Loads what a tab shows. Unsent edits stay in their own tab.
 priv fn switch_tab(mut s: Model, tab: Tab) {
     s.tab = tab
@@ -238,6 +118,12 @@ priv fn switch_tab(mut s: Model, tab: Tab) {
         if section == .Npcs { web.request(mut s, "GET", "/api/library/items", "picker", "") }
     } else if tab == .About {
         web.request(mut s, "GET", "/api/about", "about", "")
+    } else {
+        // The builder follows base adversaries, items and the party, which other tabs change.
+        web.request_encounters(mut s.builder, mut s.outbox)
+        web.search_adversaries(mut s.builder, mut s.outbox)
+        web.request(mut s, "GET", "/api/library/items", "picker", "")
+        web.open_shelf(mut s.shelves[Section.Heroes.index()], mut s.outbox)
     }
 }
 
@@ -259,14 +145,18 @@ pub fn respond(mut s: Model, response: HostResponse) {
         for section in [Section.Adversaries, .Items, .Npcs, .Heroes] {
             if section.path() == parts[2u64] {
                 web.respond_shelf(mut s.shelves[section.index()], parts[1u64], response, mut s.outbox)
+                if section == .Heroes { web.prefill_party(mut s.builder, web.party_of(s.shelves[section.index()])) }
             }
         }
     } else if response.tag == "picker" {
         web.picked(mut s, response)
     } else if response.tag == "about" {
         if web.succeeded(response) { web.read_about(mut s, response.body) }
-    } else {
-        web.respond_encounter(mut s, response)
+    } else if response.tag == "found" {
+        web.found_adversaries(mut s.builder, response, mut s.outbox)
+    } else if response.tag.starts_with("encounter ") {
+        let parts = response.tag.split(" ")
+        if parts.len() == 2u64 { web.respond_builder(mut s.builder, parts[1u64], response) }
     }
 }
 
@@ -274,16 +164,5 @@ priv fn read_about(mut s: Model, body: str) {
     match try std.json.decode<contract.About>(body) {
         .Ok(found) => s.srd_loaded = found.srd_loaded,
         .Err(_) => {}
-    }
-}
-
-priv fn respond_encounter(mut s: Model, response: HostResponse) {
-    if response.tag == "save" { s.saving = false }
-    if !web.succeeded(response) {
-        s.status = web.failure_text(response)
-    } else if response.tag == "list" {
-        web.listed(mut s, response.body)
-    } else {
-        web.saved(mut s, response.body)
     }
 }

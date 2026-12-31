@@ -1,0 +1,60 @@
+/// Budgets worked out by hand from the rules in `plan/2_DataModel.md`.
+namespace domain
+
+priv fn group(base: str, kind: AdversaryType, tier: u64, quantity: u64) -> Counted {
+    Counted { base: base.clone(), kind, tier, quantity }
+}
+
+priv fn party(size: u64, tier: u64) -> EncounterData {
+    let e = domain.blank_encounter()
+    e.party_size = size
+    e.party_tier = tier
+    e
+}
+
+test "four heroes against a leader, three skulks and eight minions" {
+    // 3 * 4 + 2 = 14. Leader 3 + 3 Skulks 6 + 8 Minions in 2 groups of 4 = 11.
+    let found = domain.encounter_budget(domain.party(4u64, 1u64), [
+        domain.group("a", .Leader, 1u64, 1u64), domain.group("b", .Skulk, 1u64, 3u64),
+        domain.group("c", .Minion, 1u64, 8u64),
+    ])
+    assert found.budget == 14 && found.spent == 11 && found.challenge == .Under
+    assert found.adjustments.is_empty()
+}
+
+test "two solos from a lower tier in a harder fight" {
+    // 3 * 5 + 2 = 17, +2 harder, -2 two Solos, +1 lower tier = 18. Spent 2 * 5 + 2 * 4 = 18.
+    let e = domain.party(5u64, 2u64)
+    e.pace = .Harder
+    let found = domain.encounter_budget(e, [domain.group("a", .Solo, 1u64, 2u64), domain.group("b", .Bruiser, 2u64, 2u64)])
+    assert found.budget == 18 && found.spent == 18 && found.challenge == .Balanced
+}
+
+test "a small easier fight with extra damage and no big adversaries" {
+    // 3 * 3 + 2 = 11, -1 easier, -2 damage, +1 no big types = 9. Spent 5 Standards = 10.
+    let e = domain.party(3u64, 1u64)
+    e.pace = .Easier
+    e.boost_damage = true
+    let found = domain.encounter_budget(e, [domain.group("a", .Standard, 1u64, 5u64)])
+    assert found.budget == 9 && found.spent == 10 && found.challenge == .Over
+}
+
+test "an incomplete minion group costs a point, and one kind listed twice is one group" {
+    let e = domain.party(4u64, 1u64)
+    assert domain.encounter_budget(e, [domain.group("a", .Minion, 1u64, 5u64)]).spent == 2
+    let split = [domain.group("a", .Minion, 1u64, 2u64), domain.group("a", .Minion, 1u64, 2u64)]
+    assert domain.encounter_budget(e, split).spent == 1
+    let two_kinds = [domain.group("a", .Minion, 1u64, 2u64), domain.group("b", .Minion, 1u64, 2u64)]
+    assert domain.encounter_budget(e, two_kinds).spent == 2
+}
+
+test "an empty encounter gets no automatic adjustments" {
+    let found = domain.encounter_budget(domain.party(4u64, 4u64), [])
+    assert found.budget == 14 && found.spent == 0 && found.adjustments.is_empty()
+}
+
+test "a level gives the tier" {
+    let levels: [u64] = [1u64, 2u64, 4u64, 5u64, 7u64, 8u64, 10u64]
+    let tiers: [u64] = [1u64, 2u64, 2u64, 3u64, 3u64, 4u64, 4u64]
+    for i in 0..levels.len() { assert domain.tier_of_level(levels[i]) == tiers[i] }
+}

@@ -1,0 +1,124 @@
+namespace web
+
+priv fn act(mut s: Model, move msg: EncounterMsg) { web.update(mut s, .Encounter(move msg)) }
+
+priv fn answer(mut s: Model, tag: str, status: u64, body: str) {
+    web.respond(mut s, HostResponse { tag: tag.clone(), status, body: body.clone() })
+}
+
+priv fn toad(hp: u64) -> domain.StatBlock {
+    domain.StatBlock {
+        name: "Toad", tier: 1u64, kind: .Skulk, stat_difficulty: 11u64, major_threshold: .Some(5u64),
+        severe_threshold: .Some(9u64), hp, stress: 2u64, attack_modifier: 1, attack_name: "Tongue",
+        attack_range: .Close, damage: "1d8+1", damage_type: .Physical,
+    }
+}
+
+priv const TOAD: str = "0b9c4f1e-8a2d-4c55-9f00-abcdef012345"
+
+/// A builder that has found the toad in the library.
+priv fn searched() -> Model {
+    let s = Model {}
+    let record = contract.Record { id: TOAD.clone(), data: web.toad(4u64), builtin: false, version: 1 }
+    web.answer(mut s, "found", 200u64, std.json.encode(contract.Page { items: [move record], more: false }))
+    s
+}
+
+priv fn reply(data: domain.EncounterData, hp: u64, version: i64) -> str {
+    let budget = domain.encounter_budget(data, [])
+    std.json.encode(contract.EncounterList {
+        items: [contract.Encounter { id: "e1", version, data: data.clone(), budget: move budget }],
+        bases: [contract.Base { id: TOAD.clone(), data: web.toad(hp), deleted: false }],
+    })
+}
+
+priv fn sent(s: Model) -> contract.Write<domain.EncounterData> fails { std.json.Bad } {
+    std.json.decode<contract.Write<domain.EncounterData>>(s.outbox[s.outbox.len() - 1u64].body)?
+}
+
+test "a new encounter is posted once and then updated with its version" {
+    let s = web.searched()
+    web.act(mut s, .SetName(" Ford "))
+    web.act(mut s, .AddAdversary(TOAD))
+    web.act(mut s, .AddAdversary(TOAD))
+    assert s.builder.budget().spent == 4
+    web.act(mut s, .Save)
+    web.act(mut s, .Save)
+    assert s.outbox.len() == 1u64 && s.outbox[0u64].method == "POST"
+    let data = web.sent(s)?.data
+    assert data.name == "Ford" && data.adversaries.len() == 1u64 && data.adversaries[0u64].quantity == 2u64
+
+    web.answer(mut s, "encounter save", 201u64, web.reply(data, 4u64, 1))
+    assert !s.builder.dirty() && s.builder.selected == "e1" && s.builder.items.len() == 1u64
+    web.act(mut s, .SetQuantity(0u64, 3u64))
+    web.act(mut s, .Save)
+    assert s.outbox[1u64].path == "/api/encounters/e1" && web.sent(s)?.version == 1
+}
+
+test "only changed stats are overrides, and the rest follows the base" {
+    let s = web.searched()
+    web.act(mut s, .SetName("Ford"))
+    web.act(mut s, .AddAdversary(TOAD))
+    web.act(mut s, .EditStats(0u64))
+    web.update(mut s, .Library(.Set(.Hp, "9")))
+    web.update(mut s, .Library(.SetType(.Solo)))
+    assert s.builder.draft.adversaries[0u64].overrides.changed() == [domain.StatField.Kind, .Hp]
+    assert s.builder.budget().spent == 5
+
+    web.update(mut s, .Library(.Set(.Hp, "many")))
+    web.act(mut s, .Save)
+    web.act(mut s, .CloseStats)
+    assert s.outbox.is_empty() && s.builder.editing == .Some(0u64)
+    assert s.builder.status == "HP must be a whole number."
+
+    web.act(mut s, .ResetStat(0u64, .Hp))
+    assert s.builder.editor.form.stats.hp == "4" && s.builder.stat_error.is_empty()
+    assert s.builder.draft.adversaries[0u64].overrides.changed() == [domain.StatField.Kind]
+
+    web.act(mut s, .Save)
+    let data = web.sent(s)?.data
+    // The base changed elsewhere.
+    web.answer(mut s, "encounter save", 201u64, web.reply(data, 7u64, 1))
+    let base = s.builder.base(TOAD) ?? web.toad(1u64)
+    let used = domain.apply_patch(base, s.builder.draft.adversaries[0u64].overrides)
+    assert used.hp == 7u64 && used.kind == .Solo
+}
+
+test "unsaved changes block switching, and a list reply keeps them" {
+    let s = Model {}
+    let stored = domain.blank_encounter()
+    stored.name = "Old"
+    web.answer(mut s, "encounter list", 200u64, web.reply(stored, 4u64, 3))
+    web.act(mut s, .SetName("draft"))
+    web.act(mut s, .Select("e1"))
+    assert s.builder.selected == "" && s.builder.draft.name == "draft"
+    web.answer(mut s, "encounter list", 200u64, web.reply(stored, 4u64, 3))
+    assert s.builder.draft.name == "draft"
+    web.act(mut s, .Discard)
+    web.act(mut s, .Select("e1"))
+    assert s.builder.draft.name == "Old" && s.builder.version == 3
+}
+
+test "a failed or stale save keeps the changes, and deleting needs a confirmation" {
+    let s = Model {}
+    web.act(mut s, .SetName("Ford"))
+    web.act(mut s, .Save)
+    web.answer(mut s, "encounter save", 409u64, "")
+    assert s.builder.dirty() && !s.builder.saving && s.builder.status.starts_with("Changed on another device")
+
+    web.answer(mut s, "encounter save", 201u64, web.reply(web.sent(s)?.data, 4u64, 1))
+    web.act(mut s, .ConfirmDelete)
+    assert !s.builder.saving
+    web.act(mut s, .Delete)
+    web.act(mut s, .ConfirmDelete)
+    assert s.outbox[s.outbox.len() - 1u64].method == "DELETE"
+    web.answer(mut s, "encounter delete", 204u64, "")
+    assert s.builder.items.is_empty() && s.builder.selected.is_empty() && !s.builder.dirty()
+}
+
+test "an empty name is not sent" {
+    let s = Model {}
+    web.act(mut s, .SetName("   "))
+    web.act(mut s, .Save)
+    assert s.outbox.is_empty() && !s.builder.saving
+}

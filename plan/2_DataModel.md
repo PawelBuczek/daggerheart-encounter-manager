@@ -90,4 +90,4 @@ budget = 3 * PCs + 2, plus adjustments
 
 Our choice for an incomplete Minion group: it costs a full point (round up).
 
-The encounter stores `budget`, `spent`, `challenge` (under, balanced or over budget) and an optional `challenge_override`. These are recalculated when the encounter changes, or when a base adversary it uses changes.
+The encounter stores the game master's choices: party size and tier, the chosen adjustments and an optional `challenge_override`. `budget`, `spent` and `challenge` (under, balanced or over budget) are calculated from these and the current base adversaries whenever the encounter is read or edited.

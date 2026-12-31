@@ -1,7 +1,7 @@
 namespace server
 
 /// Highest migration this binary needs before it reports ready.
-pub const SCHEMA_VERSION: i64 = 3
+pub const SCHEMA_VERSION: i64 = 4
 
 const HEALTH: u32 = 1u32
 const READY: u32 = 2u32
@@ -17,6 +17,7 @@ const HEROES_LIST: u32 = 11u32
 const HEROES_CREATE: u32 = 12u32
 const HEROES_UPDATE: u32 = 13u32
 const HEROES_DELETE: u32 = 14u32
+const ENCOUNTERS_DELETE: u32 = 15u32
 
 pub layer Api(secure_cookies: bool): http.App needs { sql.Db, std.sys.Random, std.sys.Stdio } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -25,6 +26,7 @@ pub layer Api(secure_cookies: bool): http.App needs { sql.Db, std.sys.Random, st
         b.add(.Get, "/api/encounters", ENCOUNTERS_LIST)?
         b.add(.Post, "/api/encounters", ENCOUNTERS_CREATE)?
         b.add(.Put, "/api/encounters/{id}", ENCOUNTERS_UPDATE)?
+        b.add(.Delete, "/api/encounters/{id}", ENCOUNTERS_DELETE)?
         b.add(.Get, "/api/about", ABOUT)?
         b.add(.Get, "/api/library/{section}", LIBRARY_LIST)?
         b.add(.Post, "/api/library/{section}", LIBRARY_CREATE)?
@@ -47,12 +49,14 @@ priv fn route(req: http.Request, secure: bool) -> http.Response needs { sql.Db, 
     if id == HEALTH { return http.Response.text(200, "ok") }
     let writes = id == ENCOUNTERS_CREATE || id == ENCOUNTERS_UPDATE
         || id == LIBRARY_CREATE || id == LIBRARY_UPDATE || id == LIBRARY_DELETE
-        || id == HEROES_CREATE || id == HEROES_UPDATE || id == HEROES_DELETE
+        || id == HEROES_CREATE || id == HEROES_UPDATE || id == HEROES_DELETE || id == ENCOUNTERS_DELETE
     if writes && !server.csrf_ok(req) {
         return server.error(403, "The request did not come from this application.")
     }
     try {
-        if id >= HEROES_LIST {
+        if id == ENCOUNTERS_UPDATE || id == ENCOUNTERS_DELETE {
+            server.encounter_route(req, secure)?
+        } else if id >= HEROES_LIST {
             server.hero_route(req, secure)?
         } else if id >= LIBRARY_LIST {
             server.library_route(req, secure)?
@@ -62,10 +66,8 @@ priv fn route(req: http.Request, secure: bool) -> http.Response needs { sql.Db, 
             server.ready()?
         } else if id == ENCOUNTERS_LIST {
             server.list_encounters(req, secure)?
-        } else if id == ENCOUNTERS_CREATE {
-            server.create_encounter(req, secure)?
         } else {
-            server.update_encounter(req, secure)?
+            server.create_encounter(req, secure)?
         }
     } catch {
         sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout => {
@@ -108,6 +110,16 @@ priv fn hero_route(req: http.Request, secure: bool) -> http.Response needs { sql
         server.update_hero(req, id, secure)?
     } else {
         server.delete_hero(req, id, secure)?
+    }
+}
+
+priv fn encounter_route(req: http.Request, secure: bool) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let id: str = (req.param(0u64) ?? "").clone()
+    if !domain.is_uuid(id) { return server.error(404, "No such encounter.") }
+    if req.route_id == ENCOUNTERS_UPDATE {
+        server.update_encounter(req, id, secure)?
+    } else {
+        server.delete_encounter(req, id, secure)?
     }
 }
 

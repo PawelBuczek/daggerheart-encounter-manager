@@ -413,6 +413,18 @@ priv fn stat_form(s: domain.StatBlock) -> StatForm {
     }
 }
 
+/// The values in play of an encounter adversary, as the stat block form edits them.
+pub fn stat_editor_form(s: domain.StatBlock) -> Form {
+    Form {
+        name: s.name.clone(), description: s.description.clone(), stats: web.stat_form(s),
+        experiences: web.experience_forms(s.experiences),
+    }
+}
+
+pub fn read_stat_form(f: Form) -> Result<domain.StatBlock, str> {
+    web.block(f.name.trim(), f.description, f.stats, f.experiences)
+}
+
 priv fn hero_entry(r: contract.Record<domain.HeroData>) -> Entry {
     let h = r.data.clone()
     let weapons: Vec<WeaponForm> = []

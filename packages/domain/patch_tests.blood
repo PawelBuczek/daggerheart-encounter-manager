@@ -1,0 +1,32 @@
+namespace domain
+
+priv fn toad() -> StatBlock {
+    StatBlock {
+        name: "Toad", tier: 1u64, kind: .Skulk, stat_difficulty: 11u64, major_threshold: .Some(5u64),
+        severe_threshold: .Some(9u64), hp: 4u64, stress: 2u64, attack_modifier: 1, attack_name: "Tongue",
+        attack_range: .Close, damage: "1d8+1", damage_type: .Physical,
+    }
+}
+
+test "only changed fields are stored, and the others follow the base" {
+    let edited = domain.toad()
+    edited.hp = 9u64
+    edited.major_threshold = .None
+    edited.features.push(Feature { name: "Hop", kind: .Action, text: "" })
+    let patch = domain.diff_stats(domain.toad(), edited)
+    assert patch.changed() == [StatField.Major, .Hp, .Features]
+    assert domain.apply_patch(domain.toad(), patch) == edited
+
+    let tougher = domain.toad()
+    tougher.stress = 7u64
+    tougher.hp = 6u64
+    let used = domain.apply_patch(tougher, patch)
+    assert used.stress == 7u64 && used.hp == 9u64 && used.major_threshold == .None
+
+    patch.reset(.Hp)
+    assert domain.apply_patch(tougher, patch).hp == 6u64
+}
+
+test "an unchanged block has an empty patch" {
+    assert domain.diff_stats(domain.toad(), domain.toad()) == domain.no_changes()
+}

@@ -52,6 +52,18 @@ Done on 31 December 2026. A guest enters heroes, edits them and finds them again
 - Once live runs use heroes (phase 5), deleting one in use must hide it instead.
 - Text fields are still single-line.
 
+## Phase 4 notes
+
+Done on 31 December 2026. A guest builds an encounter from library adversaries, changes their stats for that encounter only, adds loot and notes, and sees the battle point budget update while editing.
+
+- The budget examples in [budget_tests.blood](../packages/domain/budget_tests.blood) were worked by hand from the rules as recorded in [Data model](2_DataModel.md#difficulty). They have not been compared again with the SRD pages.
+- The budget, spent points and challenge are calculated on every read, not stored, so editing a base adversary needs no recalculation.
+- The party's tier follows its highest level.
+- A deleted adversary that an encounter uses is hidden. Removing it from the encounter later does not purge it, and it still counts toward the library limit.
+- Deleted items leave encounters.
+- NPCs cannot be added to an encounter.
+- A long encounter is one long page, and text fields are still single-line.
+
 ## Testing
 
 - `domain`: unit and property tests, especially the challenge calculation and override merging.

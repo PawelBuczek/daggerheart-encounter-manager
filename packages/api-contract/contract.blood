@@ -8,28 +8,26 @@ pub const CSRF_VALUE: str = "encounter-manager"
 @derive(std.Json, Eq, Show)
 pub struct Encounter {
     pub id: str,
-    pub name: str,
-    pub notes: str,
     pub version: i64,
+    pub data: domain.EncounterData,
+    pub budget: domain.Budget,
 }
 
+/// A library adversary that an encounter refers to.
+@derive(std.Json, Eq, Show)
+pub struct Base {
+    pub id: str,
+    pub data: domain.StatBlock,
+    /// Removed from the library, but still in use here.
+    pub deleted: bool,
+}
+
+/// The reply to a list, and with one item to a save. Writes send a `Write<domain.EncounterData>`.
 @derive(std.Json, Eq, Show)
 pub struct EncounterList {
     pub items: Vec<Encounter>,
-}
-
-@derive(std.Json, Eq, Show)
-pub struct NewEncounter {
-    pub name: str,
-    pub notes: str,
-}
-
-/// `version` is the version the edit started from; a stale one is refused.
-@derive(std.Json, Eq, Show)
-pub struct EncounterUpdate {
-    pub name: str,
-    pub notes: str,
-    pub version: i64,
+    /// Every base the items refer to, once.
+    pub bases: Vec<Base>,
 }
 
 @derive(std.Json, Eq, Show)

@@ -33,7 +33,7 @@ priv fn line(mut v: ui.View<Msg>, st: Styles, key: str, text: str) {
     v.text_box(key, text, .Fill, .Hug, st.text)
 }
 
-priv fn input(mut v: ui.View<Msg>, st: Styles, form: Form, field: Field, key: str, title: str) {
+pub fn input(mut v: ui.View<Msg>, st: Styles, form: Form, field: Field, key: str, title: str) {
     let spec = ui.FieldSpec { h: .Fixed { pt: 40.0 }, style: st.field }
     v.col(key, ui.Box { h: .Hug, gap: 4.0 }) { v =>
         v.text_box("label", title, .Fill, .Hug, st.muted)
@@ -86,7 +86,7 @@ priv fn draw_features(shelf: Shelf, mut v: ui.View<Msg>, st: Styles) {
     v.button_styled("add-feature", "Add feature", st.button, .Library(.AddFeature))
 }
 
-priv fn draw_stats(shelf: Shelf, mut v: ui.View<Msg>, st: Styles) {
+pub fn draw_stats(shelf: Shelf, mut v: ui.View<Msg>, st: Styles) {
     let form = shelf.form.clone()
     web.draw_tiers(shelf, mut v, st)
     web.label(mut v, st, "type-label", "Type")

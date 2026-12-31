@@ -37,26 +37,27 @@ try {
     Check 'API is ready' ((Request GET '/api/readyz').Status -eq 200)
 
     $first = Request GET '/api/encounters' $alice
-    Check 'a new visitor has no encounters and no session' ($first.Text -eq '{"items":[]}' -and -not (Select-String -Quiet dem_session $alice -ErrorAction SilentlyContinue))
-    Check 'a write without the CSRF header is refused' ((Request POST '/api/encounters' $alice '{"name":"x","notes":""}' -NoCsrf).Status -eq 403)
-    Check 'an empty name is refused' ((Request POST '/api/encounters' $alice '{"name":"  ","notes":""}').Status -eq 422)
+    Check 'a new visitor has no encounters and no session' ($first.Text -eq '{"items":[],"bases":[]}' -and -not (Select-String -Quiet dem_session $alice -ErrorAction SilentlyContinue))
+    Check 'a write without the CSRF header is refused' ((Request POST '/api/encounters' $alice '{"data":{"name":"x"},"version":0}' -NoCsrf).Status -eq 403)
+    Check 'an empty name is refused' ((Request POST '/api/encounters' $alice '{"data":{"name":"  "},"version":0}').Status -eq 422)
     Check 'invalid JSON is refused' ((Request POST '/api/encounters' $alice 'nope').Status -eq 400)
 
     $note = "two Skulks, $([char]0x105)$([char]0x119) ''quoted''"
-    $created = Request POST '/api/encounters' $alice "{`"name`":`"Ambush`",`"notes`":`"$note`"}"
+    $created = Request POST '/api/encounters' $alice "{`"data`":{`"name`":`"Ambush`",`"notes`":`"$note`"},`"version`":0}"
     Check 'the first save creates a guest' ($created.Status -eq 201 -and (Select-String -Quiet dem_session $alice))
-    $id = ($created.Text | ConvertFrom-Json).id
+    $id = ($created.Text | ConvertFrom-Json).items[0].id
     Check 'the saved record comes back' ((Request GET '/api/encounters' $alice).Text -like "*$id*Ambush*Skulks*")
 
-    $update = '{"name":"Night ambush","notes":"","version":1}'
+    $update = '{"data":{"name":"Night ambush"},"version":1}'
     Check 'an update raises the version' ((Request PUT "/api/encounters/$id" $alice $update).Text -like '*"version":2*')
     Check 'a stale update is refused' ((Request PUT "/api/encounters/$id" $alice $update).Status -eq 409)
     Check 'a malformed id is not found' ((Request PUT '/api/encounters/nope' $alice $update).Status -eq 404)
     Check 'an update without a session is refused' ((Request PUT "/api/encounters/$id" '' $update).Status -eq 401)
 
-    Check 'another guest can save' ((Request POST '/api/encounters' $bob '{"name":"Bridge","notes":""}').Status -eq 201)
+    Check 'another guest can save' ((Request POST '/api/encounters' $bob '{"data":{"name":"Bridge"},"version":0}').Status -eq 201)
     Check 'and sees only their own' ((Request GET '/api/encounters' $bob).Text -notlike "*$id*")
-    Check 'and cannot change yours' ((Request PUT "/api/encounters/$id" $bob '{"name":"mine","notes":"","version":2}').Status -eq 404)
+    Check 'and cannot change yours' ((Request PUT "/api/encounters/$id" $bob '{"data":{"name":"mine"},"version":2}').Status -eq 404)
+    Check 'or delete it' ((Request DELETE "/api/encounters/$id" $bob).Status -eq 404)
 
     # Library
     $toad = '{"data":{"name":"Smoke Toad","tier":2,"kind":"Skulk","stat_difficulty":12,"major_threshold":6,"severe_threshold":11,"hp":4,"stress":2,"attack_modifier":1,"attack_name":"Tongue","attack_range":"Close","damage":"1d8+2","damage_type":"Physical"},"version":0}'
@@ -94,6 +95,36 @@ try {
     Check 'an invalid hero is refused' ((Request POST '/api/heroes' $alice ($hero -replace '"level":2', '"level":11')).Status -eq 422)
     Check 'a hero write without the CSRF header is refused' ((Request DELETE "/api/heroes/$heroId" $alice -NoCsrf).Status -eq 403)
     Check 'a hero can be deleted' ((Request DELETE "/api/heroes/$heroId" $alice).Status -eq 204 -and (Request GET '/api/heroes' $alice).Text -notlike "*$heroId*")
+
+    # Builder: 4 heroes of tier 2 against 3 Skulks is 6 of 3*4+2+1 = 15 points.
+    $foe = Request POST '/api/library/adversaries' $alice ($toad -replace 'Smoke Toad', 'Smoke Newt')
+    $foeId = ($foe.Text | ConvertFrom-Json).id
+    $coin = Request POST '/api/library/items' $alice '{"data":{"name":"Coin","kind":"Loot","description":"","rules_text":"","value":""},"version":0}'
+    $coinId = ($coin.Text | ConvertFrom-Json).id
+    function Plan([string]$Overrides, [int]$Version) {
+        "{`"data`":{`"name`":`"Ford`",`"party_size`":4,`"party_tier`":2,`"adversaries`":[{`"base`":`"$foeId`",`"quantity`":3,`"overrides`":$Overrides,`"item_ids`":[`"$coinId`"]}],`"loot`":[{`"item_id`":`"$coinId`",`"quantity`":2}]},`"version`":$Version}"
+    }
+    $ford = Request POST '/api/encounters' $alice (Plan '{}' 0)
+    $built = $ford.Text | ConvertFrom-Json
+    $fordId = $built.items[0].id
+    $budget = $built.items[0].budget
+    Check 'an encounter is built with its budget' ($ford.Status -eq 201 -and $budget.spent -eq 6 -and $budget.budget -eq 15 -and $budget.challenge -eq 'Under')
+    Check 'and comes with its base adversary' ($built.bases[0].id -eq $foeId)
+
+    $solo = (Request PUT "/api/encounters/$fordId" $alice (Plan '{"kind":"Solo","hp":9}' 1)).Text | ConvertFrom-Json
+    Check 'overrides change the budget' ($solo.items[0].budget.spent -eq 15 -and $solo.items[0].budget.budget -eq 12 -and $solo.items[0].budget.challenge -eq 'Over')
+    Check 'and leave the base alone' ($solo.bases[0].data.kind -eq 'Skulk' -and $solo.bases[0].data.hp -eq 4)
+    Check 'an invalid override is refused' ((Request PUT "/api/encounters/$fordId" $alice (Plan '{"hp":0}' 2)).Status -eq 422)
+    Check 'another guest cannot use your adversary' ((Request POST '/api/encounters' $bob (Plan '{}' 0)).Status -eq 422)
+
+    Check 'an adversary in use can be deleted' ((Request DELETE "/api/library/adversaries/$foeId" $alice).Status -eq 204)
+    Check 'it leaves the library' ((Request GET '/api/library/adversaries?q=Newt' $alice).Text -notlike "*$foeId*")
+    Check 'and cannot be deleted twice' ((Request DELETE "/api/library/adversaries/$foeId" $alice).Status -eq 404)
+    $kept = (Request GET '/api/encounters' $alice).Text | ConvertFrom-Json
+    Check 'but stays in the encounter' (($kept.bases | Where-Object id -eq $foeId).deleted -eq $true)
+
+    Check 'a deleted item leaves the loot' ((Request DELETE "/api/library/items/$coinId" $alice).Status -eq 204 -and (Request GET '/api/encounters' $alice).Text -notlike "*$coinId*")
+    Check 'an encounter can be deleted' ((Request DELETE "/api/encounters/$fordId" $alice).Status -eq 204 -and (Request GET '/api/encounters' $alice).Text -notlike "*$fordId*")
 
     Check 'the about page data is served' ((Request GET '/api/about').Text -like '*srd_loaded*')
 } finally {

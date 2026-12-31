@@ -1,0 +1,241 @@
+/// The encounter screen: the saved encounters and the builder.
+namespace web
+
+/// How many search results are offered at once.
+const SHOWN_RESULTS: u64 = 12u64
+
+priv fn send(move msg: EncounterMsg) -> Msg { .Encounter(move msg) }
+
+priv fn area(mut v: ui.View<Msg>, st: Styles, key: str, title: str, value: str, msg: |move str| -> EncounterMsg) {
+    let spec = ui.FieldSpec { h: .Fixed { pt: 40.0 }, style: st.field }
+    v.col(key, ui.Box { h: .Hug, gap: 4.0 }) { v =>
+        v.text_box("label", title, .Fill, .Hug, st.muted)
+        v.field("value", title, value, spec, |move text| .Encounter(msg(move text)))
+    }
+}
+
+/// A number with buttons to lower and raise it.
+priv fn stepper(mut v: ui.View<Msg>, st: Styles, key: str, text: str, down: Msg, up: Msg) {
+    v.row(key, ui.Box { h: .Hug, gap: 8.0 }) { v =>
+        v.button_styled("down", "Fewer", st.button, down.clone())
+        v.text_box("value", text, .Fill, .Hug, st.text)
+        v.button_styled("up", "More", st.button, up.clone())
+    }
+}
+
+priv fn signed_points(points: i64) -> str {
+    if points > 0 { "+$points" } else { "$points" }
+}
+
+priv fn draw_party(s: Model, mut v: ui.View<Msg>, st: Styles) {
+    let b = s.builder.draft.clone()
+    web.stepper(mut v, st, "size", "Party size: ${b.party_size}",
+        web.send(.SetPartySize(if b.party_size > 1u64 { b.party_size - 1u64 } else { 1u64 })),
+        web.send(.SetPartySize(b.party_size + 1u64)))
+    v.text_box("tier-label", "Party tier", .Fill, .Hug, st.muted)
+    let tiers: Vec<Choice> = []
+    for tier in 1u64..=4u64 {
+        tiers.push(Choice { label: "Tier $tier", active: b.party_tier == tier, msg: web.send(.SetPartyTier(tier)) })
+    }
+    web.choices(mut v, st, "tiers", 4u64, tiers)
+    if web.party_of(s.shelves[Section.Heroes.index()]) is .Some(party) && (party.0 != b.party_size || party.1 != b.party_tier) {
+        v.button_styled("use-party", "Use my party: ${party.0} heroes, tier ${party.1}", st.button, web.send(.UseParty))
+    }
+}
+
+priv fn draw_budget(s: Model, mut v: ui.View<Msg>, st: Styles, narrow: bool, width: f32) {
+    let b = s.builder.draft.clone()
+    let budget = s.builder.budget()
+    v.col("budget", ui.Box { h: .Hug, gap: 6.0, style: st.panel }) { v =>
+        let shown = b.challenge_override ?? budget.challenge
+        let chosen = if b.challenge_override.is_some() { " (set by you)" } else { "" }
+        v.text("total", "${budget.spent} of ${budget.budget} points", st.title)
+        v.text("challenge", "${shown.label()}$chosen", st.text)
+        web.paragraph(mut v, "base", "3 per hero + 2 = ${3u64 * b.party_size + 2u64}", width, st.muted)
+        for i in 0..budget.adjustments.len() {
+            let a = budget.adjustments[i].clone()
+            v.col_at("adjustment", i, ui.Box { h: .Hug }) { v =>
+                web.paragraph(mut v, "text", "${web.signed_points(a.points)} ${a.reason}", width, st.muted)
+            }
+        }
+        v.text_box("pace-label", "Length and difficulty", .Fill, .Hug, st.muted)
+        let paces: Vec<Choice> = []
+        for pace in [domain.Pace.Easier, .Normal, .Harder] {
+            paces.push(Choice { label: pace.label(), active: b.pace == pace, msg: web.send(.SetPace(pace)) })
+        }
+        web.choices(mut v, st, "paces", if narrow { 1u64 } else { 3u64 }, paces)
+        let damage = if b.boost_damage { "Remove the extra damage" } else { "Give all adversaries +1d4 damage" }
+        v.button_styled("damage", damage, if b.boost_damage { st.primary } else { st.button }, web.send(.ToggleDamage))
+        v.text_box("override-label", "Challenge rating", .Fill, .Hug, st.muted)
+        let ratings: Vec<Choice> = [Choice { label: "Automatic", active: b.challenge_override == .None, msg: web.send(.SetChallenge(.None)) }]
+        for c in [domain.Challenge.Under, .Balanced, .Over] {
+            ratings.push(Choice { label: c.label(), active: b.challenge_override == .Some(c), msg: web.send(.SetChallenge(.Some(c))) })
+        }
+        web.choices(mut v, st, "ratings", 2u64, ratings)
+    }
+}
+
+/// The overridden fields of an adversary, each with what the base has.
+priv fn draw_changes(mut v: ui.View<Msg>, st: Styles, at: u64, base: domain.StatBlock, patch: domain.StatBlockPatch, width: f32) {
+    let used = domain.apply_patch(base, patch)
+    let fields = patch.changed()
+    for i in 0..fields.len() {
+        let field = fields[i]
+        v.col_at("changed", i, ui.Box { h: .Hug, gap: 4.0 }) { v =>
+            let text = "Changed ${field.label()}: ${used.field_text(field)} (base: ${base.field_text(field)})"
+            web.paragraph(mut v, "text", text, width, st.text)
+            v.button_styled("reset", "Reset ${field.label()} to base", st.button, web.send(.ResetStat(at, field)))
+        }
+    }
+    if fields.len() > 1u64 { v.button_styled("reset-all", "Reset everything to base", st.button, web.send(.ResetStats(at))) }
+}
+
+priv fn draw_adversary(s: Model, mut v: ui.View<Msg>, st: Styles, at: u64, width: f32) {
+    let entry = s.builder.draft.adversaries[at].clone()
+    let spec = ui.FieldSpec { h: .Fixed { pt: 40.0 }, style: st.field }
+    let found = s.builder.base(entry.base)
+    let .Some(base) = found else {
+        v.text("missing", "An adversary that no longer exists.", st.text)
+        v.button_styled("remove", "Remove adversary", st.button, web.send(.RemoveAdversary(at)))
+        return
+    }
+    let used = domain.apply_patch(base, entry.overrides)
+    web.paragraph(mut v, "name", used.name, width, st.title)
+    let cost = domain.adversary_cost(used.kind)
+    let price = if used.kind == .Minion { "1 point per group of ${s.builder.draft.party_size}" } else { "$cost points each" }
+    web.paragraph(mut v, "kind", "Tier ${used.tier} ${used.kind.label()} · $price", width, st.text)
+    if s.builder.deleted(entry.base) {
+        web.paragraph(mut v, "gone", "Deleted from your library; this encounter keeps it.", width, st.muted)
+    }
+    web.stepper(mut v, st, "quantity", "Quantity: ${entry.quantity}",
+        web.send(.SetQuantity(at, if entry.quantity > 1u64 { entry.quantity - 1u64 } else { 1u64 })),
+        web.send(.SetQuantity(at, entry.quantity + 1u64)))
+    v.text_box("notes-label", "Notes for this adversary", .Fill, .Hug, st.muted)
+    v.field("notes", "Notes for this adversary", entry.notes, spec, |move text| .Encounter(.SetAdversaryNotes(at, move text)))
+    for item in s.item_names {
+        let id = item.id.clone()
+        if entry.item_ids.contains(id) {
+            v.button_styled(item.id, "Take away ${item.name}", st.primary, web.send(.TakeItem(at, id.clone())))
+        } else {
+            v.button_styled(item.id, "Carries ${item.name}?", st.button, web.send(.GiveItem(at, id.clone())))
+        }
+    }
+    web.draw_changes(mut v, st, at, base, entry.overrides, width)
+    if s.builder.editing == .Some(at) {
+        v.button_styled("close", "Close the stat block", st.primary, web.send(.CloseStats))
+        v.col("stats", ui.Box { h: .Hug, gap: 10.0 }) { v =>
+            let form = s.builder.editor.form.clone()
+            web.input(mut v, st, form, .Name, "name", "Name")
+            web.input(mut v, st, form, .Description, "description", "Description")
+            web.draw_stats(s.builder.editor, mut v, st)
+        }
+        v.button_styled("close-bottom", "Close the stat block", st.primary, web.send(.CloseStats))
+    } else {
+        v.button_styled("edit", "Change stats for this encounter", st.button, web.send(.EditStats(at)))
+    }
+    v.button_styled("remove", "Remove adversary", st.button, web.send(.RemoveAdversary(at)))
+}
+
+priv fn draw_adversaries(s: Model, mut v: ui.View<Msg>, st: Styles, width: f32) {
+    let spec = ui.FieldSpec { h: .Fixed { pt: 40.0 }, style: st.field }
+    v.text("adversaries-label", "Adversaries", st.title)
+    for i in 0..s.builder.draft.adversaries.len() {
+        v.col_at("adversary", i, ui.Box { h: .Hug, gap: 6.0, style: st.panel }) { v => web.draw_adversary(s, mut v, st, i, width) }
+    }
+    v.text_box("search-label", "Add an adversary from the library", .Fill, .Hug, st.muted)
+    v.field("search", "Search adversaries", s.builder.query, spec, |move text| .Encounter(.Search(move text)))
+    for i in 0..s.builder.found.len() {
+        if i == SHOWN_RESULTS { break }
+        let id = s.builder.found[i].id.clone()
+        let stats = s.builder.found[i].stats.clone()
+        v.button_styled(id, "Add ${stats.name} · Tier ${stats.tier} ${stats.kind.label()}", st.button, web.send(.AddAdversary(id.clone())))
+    }
+    if s.builder.found.len() > SHOWN_RESULTS { v.text("more", "Search by name to see others.", st.muted) }
+    if s.builder.found.is_empty() {
+        v.text("none", if s.builder.searching { "Searching…" } else { "No adversaries found." }, st.muted)
+    }
+}
+
+priv fn item_name(s: Model, id: str) -> str {
+    for item in s.item_names {
+        if item.id == id { return item.name.clone() }
+    }
+    "Item"
+}
+
+priv fn draw_loot(s: Model, mut v: ui.View<Msg>, st: Styles) {
+    v.text("loot-label", "Loot", st.title)
+    for i in 0..s.builder.draft.loot.len() {
+        let loot = s.builder.draft.loot[i].clone()
+        v.col_at("loot", i, ui.Box { h: .Hug, gap: 6.0, style: st.panel }) { v =>
+            web.stepper(mut v, st, "quantity", "${loot.quantity} × ${web.item_name(s, loot.item_id)}",
+                web.send(.SetLootQuantity(i, if loot.quantity > 1u64 { loot.quantity - 1u64 } else { 1u64 })),
+                web.send(.SetLootQuantity(i, loot.quantity + 1u64)))
+            v.button_styled("remove", "Remove loot", st.button, web.send(.RemoveLoot(i)))
+        }
+    }
+    if s.item_names.is_empty() { v.text("no-items", "Create items in the Items tab to add loot.", st.muted) }
+    for item in s.item_names {
+        let listed = false
+        for l in s.builder.draft.loot {
+            if l.item_id == item.id { listed = true }
+        }
+        if !listed { v.button_styled(item.id, "Add loot: ${item.name}", st.button, web.send(.AddLoot(item.id.clone()))) }
+    }
+}
+
+priv fn draw_editor(s: Model, mut v: ui.View<Msg>, st: Styles, narrow: bool) {
+    // Page and panel padding, and in the wide layout the list column beside the editor.
+    let width = v.width() - 56.0 - if narrow { 0.0 } else { 292.0 }
+    v.col("editor", ui.Box { style: st.panel, gap: 10.0, h: .Hug }) { v =>
+        let b = s.builder.draft.clone()
+        v.text("heading", if s.builder.selected.is_empty() { "New encounter" } else { "Edit encounter" }, st.title)
+        web.area(mut v, st, "name", "Encounter name", b.name) { move text => .SetName(move text) }
+        web.area(mut v, st, "description", "Description", b.description) { move text => .SetDescription(move text) }
+        web.area(mut v, st, "notes", "Notes", b.notes) { move text => .SetNotes(move text) }
+        web.draw_party(s, mut v, st)
+        web.draw_budget(s, mut v, st, narrow, width - 24.0)
+        web.draw_adversaries(s, mut v, st, width - 24.0)
+        web.draw_loot(s, mut v, st)
+        v.row("actions", ui.Box { h: .Hug, gap: 8.0 }) { v =>
+            v.button_styled("save", "Save", st.primary, web.send(.Save))
+            if s.builder.dirty() { v.button_styled("discard", "Discard", st.button, web.send(.Discard)) }
+            if !s.builder.selected.is_empty() && !s.builder.confirming {
+                v.button_styled("delete", "Delete", st.button, web.send(.Delete))
+            }
+        }
+        if s.builder.confirming {
+            v.row("confirm", ui.Box { h: .Hug, gap: 8.0 }) { v =>
+                v.button_styled("confirm-delete", "Delete for good", st.primary, web.send(.ConfirmDelete))
+                v.button_styled("keep", "Keep it", st.button, web.send(.CancelDelete))
+            }
+        }
+        let state = if !s.builder.status.is_empty() { s.builder.status } else if s.builder.dirty() { "Unsaved changes." } else { "" }
+        web.paragraph(mut v, "status", state, width, st.text)
+    }
+}
+
+priv fn draw_list(s: Model, mut v: ui.View<Msg>, st: Styles) {
+    v.col("list", ui.Box { style: st.panel, gap: 8.0, h: .Hug }) { v =>
+        v.button_styled("new", "New encounter", st.primary, web.send(.New))
+        v.button_styled("reload", "Reload", st.button, web.send(.Reload))
+        if s.builder.items.is_empty() { v.text("empty", "Nothing saved yet.", st.muted) }
+        for item in s.builder.items {
+            let style = if item.id == s.builder.selected { st.primary } else { st.button }
+            let shown = item.data.challenge_override ?? item.budget.challenge
+            v.button_styled(item.id, "${item.data.name} · ${shown.label()}", style, web.send(.Select(item.id.clone())))
+        }
+    }
+}
+
+pub fn draw_encounters(s: Model, mut v: ui.View<Msg>, st: Styles, narrow: bool) {
+    if narrow {
+        web.draw_list(s, mut v, st)
+        web.draw_editor(s, mut v, st, true)
+    } else {
+        v.row("columns", ui.Box { h: .Hug, gap: 12.0 }) { v =>
+            v.col("left", ui.Box { w: .Fixed { pt: 280.0 }, h: .Hug }) { v => web.draw_list(s, mut v, st) }
+            v.col("right", ui.Box { w: .Fill, h: .Hug }) { v => web.draw_editor(s, mut v, st, false) }
+        }
+    }
+}

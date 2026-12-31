@@ -46,35 +46,6 @@ priv fn styles(mut v: ui.View<Msg>) -> Styles {
     }
 }
 
-priv fn draw_list(s: Model, mut v: ui.View<Msg>, st: Styles) {
-    v.col("list", ui.Box { style: st.panel, gap: 8.0, h: .Hug }) { v =>
-        v.button_styled("new", "New encounter", st.primary, .New)
-        v.button_styled("reload", "Reload", st.button, .Reload)
-        if s.items.is_empty() { v.text("empty", "Nothing saved yet.", st.muted) }
-        for item in s.items {
-            let style = if item.id == s.selected { st.primary } else { st.button }
-            v.button_styled(item.id, item.name, style, .Select(item.id.clone()))
-        }
-    }
-}
-
-priv fn draw_editor(s: Model, mut v: ui.View<Msg>, st: Styles) {
-    v.col("editor", ui.Box { style: st.panel, gap: 10.0, h: .Hug }) { v =>
-        v.text("heading", if s.selected.is_empty() { "New encounter" } else { "Edit encounter" }, st.title)
-        let spec = ui.FieldSpec { h: .Fixed { pt: 40.0 }, style: st.field }
-        v.text_box("name-label", "Name", .Fill, .Hug, st.muted)
-        v.field("name", "Encounter name", s.name, spec, |move text| .SetName(move text))
-        v.text_box("notes-label", "Notes", .Fill, .Hug, st.muted)
-        v.field("notes", "Notes", s.notes, spec, |move text| .SetNotes(move text))
-        v.row("actions", ui.Box { h: .Hug, gap: 8.0 }) { v =>
-            v.button_styled("save", "Save", st.primary, .Save)
-            if s.dirty { v.button_styled("discard", "Discard", st.button, .Discard) }
-        }
-        let state = if !s.status.is_empty() { s.status } else if s.dirty { "Unsaved changes." } else { "" }
-        v.text("status", state, st.text)
-    }
-}
-
 pub fn draw(s: Model, mut v: ui.View<Msg>) {
     let narrow = v.width() < NARROW
     let st = web.styles(mut v)
@@ -90,14 +61,8 @@ pub fn draw(s: Model, mut v: ui.View<Msg>) {
             web.draw_library(s, section, mut v, st, narrow)
         } else if s.tab == .About {
             web.draw_about(s, mut v, st)
-        } else if narrow {
-            web.draw_editor(s, mut v, st)
-            web.draw_list(s, mut v, st)
         } else {
-            v.row("columns", ui.Box { h: .Hug, gap: 12.0 }) { v =>
-                v.col("left", ui.Box { w: .Fixed { pt: 280.0 }, h: .Hug }) { v => web.draw_list(s, mut v, st) }
-                v.col("right", ui.Box { w: .Fill, h: .Hug }) { v => web.draw_editor(s, mut v, st) }
-            }
+            web.draw_encounters(s, mut v, st, narrow)
         }
     }
 }

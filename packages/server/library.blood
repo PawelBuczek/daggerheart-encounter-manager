@@ -128,7 +128,7 @@ pub fn list_library(req: http.Request, section: str, secure: bool) -> http.Respo
     let limit = contract.PAGE_SIZE.to_i64()
     let ids = sql"""
         SELECT id::text AS id FROM library_entry
-        WHERE section = ${section} AND (owner_id IS NULL OR owner_id = (${owner}::text)::uuid)
+        WHERE section = ${section} AND NOT hidden AND (owner_id IS NULL OR owner_id = (${owner}::text)::uuid)
             AND (${q}::text = '' OR strpos(lower(name), lower(${q}::text)) > 0)
             AND (${category}::text = '' OR category = ${category}::text)
             AND (${tier}::bigint = 0 OR tier = ${tier}::bigint)
@@ -193,7 +193,7 @@ pub fn create_entry(req: http.Request, section: str, secure: bool) -> http.Respo
 priv fn refusal(section: str, id: str, owner: str) -> http.Response needs { sql.Db } fails { sql.Error } {
     let builtin = sql"SELECT count(*) FROM library_entry WHERE id = (${id}::text)::uuid AND section = ${section} AND owner_id IS NULL".scalar<i64>()?
     if builtin == 1 { return server.error(403, "Built-in entries are read-only.") }
-    let own = sql"SELECT count(*) FROM library_entry WHERE id = (${id}::text)::uuid AND section = ${section} AND owner_id = (${owner}::text)::uuid".scalar<i64>()?
+    let own = sql"SELECT count(*) FROM library_entry WHERE id = (${id}::text)::uuid AND section = ${section} AND owner_id = (${owner}::text)::uuid AND NOT hidden".scalar<i64>()?
     if own == 1 { server.error(409, "This entry was changed elsewhere.") } else { server.error(404, "No such entry.") }
 }
 
@@ -208,7 +208,7 @@ pub fn update_entry(req: http.Request, section: str, id: str, secure: bool) -> h
         UPDATE library_entry SET name = ${draft.name}, category = ${draft.category}, tier = ${draft.tier}::bigint,
             data = (${draft.data}::text)::jsonb, version = version + 1, updated_at = now()
         WHERE id = (${id}::text)::uuid AND section = ${section}
-            AND owner_id = (${session.user_id}::text)::uuid AND version = ${draft.version}
+            AND owner_id = (${session.user_id}::text)::uuid AND version = ${draft.version} AND NOT hidden
         RETURNING id::text AS id
     """.returning_opt<IdRow>()?
     match move updated {
@@ -217,10 +217,21 @@ pub fn update_entry(req: http.Request, section: str, id: str, secure: bool) -> h
     }
 }
 
+/// An adversary that one of the owner's encounters uses is hidden instead of removed.
 pub fn delete_entry(req: http.Request, section: str, id: str, secure: bool) -> http.Response needs { sql.Db } fails { sql.Error } {
     let .Some(session) = server.find_session(req)? else { return server.error(401, "Your guest session has ended.") }
-    let deleted = sql"DELETE FROM library_entry WHERE id = (${id}::text)::uuid AND section = ${section} AND owner_id = (${session.user_id}::text)::uuid".exec()?
-    if deleted == 0 { return server.refusal(section, id, session.user_id)? }
+    let hidden = sql"""
+        UPDATE library_entry SET hidden = true, updated_at = now()
+        WHERE id = (${id}::text)::uuid AND section = ${section} AND owner_id = (${session.user_id}::text)::uuid AND NOT hidden
+            AND EXISTS (
+                SELECT 1 FROM encounter c WHERE c.owner_id = library_entry.owner_id
+                    AND c.plan -> 'adversaries' @> jsonb_build_array(jsonb_build_object('base', library_entry.id::text))
+            )
+    """.exec()?
+    if hidden == 0 {
+        let deleted = sql"DELETE FROM library_entry WHERE id = (${id}::text)::uuid AND section = ${section} AND owner_id = (${session.user_id}::text)::uuid AND NOT hidden".exec()?
+        if deleted == 0 { return server.refusal(section, id, session.user_id)? }
+    }
     server.with_session_cookie(http.Response.status(204), session.token, secure)
 }
 

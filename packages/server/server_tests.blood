@@ -47,6 +47,23 @@ test "a hero write is trimmed and validated" {
     assert wrong.status == 400
 }
 
+test "an encounter write is checked and its ids lowercased" {
+    let id = "0B9C4F1E-8A2D-4C55-9F00-ABCDEF012345"
+    let body = "{\"data\":{\"name\":\" Ford \",\"adversaries\":[{\"base\":\"$id\",\"quantity\":2,\"overrides\":{}}]},\"version\":0}"
+    let .Ok(draft) = server.draft_encounter(body) else {
+        assert false
+        return
+    }
+    assert draft.data.name == "Ford" && draft.data.party_size == 4u64 && draft.data.challenge_override == .None
+    assert draft.data.adversaries[0u64].base == "0b9c4f1e-8a2d-4c55-9f00-abcdef012345"
+
+    let .Err(none) = server.draft_encounter(body.replace("\"quantity\":2", "\"quantity\":0")) else {
+        assert false
+        return
+    }
+    assert none.status == 422
+}
+
 test "the session cookie is hidden from scripts and other sites" {
     let response = server.with_session_cookie(http.Response.status(204), "abc", true)
     let cookie = response.header("Set-Cookie") ?? ""

@@ -3,16 +3,25 @@ namespace server
 
 const MAX_ENCOUNTERS_PER_USER: i64 = 200
 
+const NOBODY: str = "00000000-0000-0000-0000-000000000000"
+
 @derive(sql.Row)
 priv struct EncounterRow {
     id: str,
-    name: str,
-    notes: str,
     version: i64,
+    data: str,
 }
 
-priv fn to_contract(row: EncounterRow) -> contract.Encounter {
-    contract.Encounter { id: row.id.clone(), name: row.name.clone(), notes: row.notes.clone(), version: row.version }
+@derive(sql.Row)
+priv struct BaseRow {
+    id: str,
+    data: str,
+    deleted: bool,
+}
+
+@derive(sql.Row)
+priv struct KeyRow {
+    id: str,
 }
 
 pub fn error(status: u16, message: str) -> http.Response {
@@ -31,28 +40,134 @@ pub fn body_text(req: http.Request) -> Option<str> {
     }
 }
 
-pub fn list_encounters(req: http.Request, secure: bool) -> http.Response needs { sql.Db } fails { sql.Error } {
-    let items: Vec<contract.Encounter> = []
-    let .Some(session) = server.find_session(req)? else {
-        return http.Response.json<contract.EncounterList>(200, contract.EncounterList { items: move items })
+pub struct EncounterDraft {
+    pub data: domain.EncounterData
+    pub version: i64
+}
+
+/// Checks everything that needs no database. Ids are lowercased, as PostgreSQL writes them.
+pub fn draft_encounter(body: str) -> Result<EncounterDraft, Rejection> {
+    let input = try { std.json.decode<contract.Write<domain.EncounterData>>(body)? } catch {
+        std.json.Bad => return .Err(Rejection { status: 400u16, message: "The request is not an encounter." }),
     }
-    let rows = sql"SELECT id::text AS id, name, notes, version FROM encounter WHERE owner_id = (${session.user_id}::text)::uuid ORDER BY updated_at DESC, id".query_as<EncounterRow>()?
-    for row in rows { items.push(server.to_contract(row)) }
-    let response = http.Response.json<contract.EncounterList>(200, contract.EncounterList { items: move items })
+    let data = input.data.clone()
+    data.name = data.name.trim().clone()
+    for i in 0..data.adversaries.len() {
+        data.adversaries[i].base = std.text.ascii_lower_str(data.adversaries[i].base)
+        for k in 0..data.adversaries[i].item_ids.len() {
+            data.adversaries[i].item_ids[k] = std.text.ascii_lower_str(data.adversaries[i].item_ids[k])
+        }
+    }
+    for i in 0..data.loot.len() { data.loot[i].item_id = std.text.ascii_lower_str(data.loot[i].item_id) }
+    if domain.check_encounter_data(data) is .Some(problem) { return .Err(Rejection { status: 422u16, message: problem.clone() }) }
+    .Ok(EncounterDraft { data: move data, version: input.version })
+}
+
+/// Why the adversaries cannot be saved: a base this user cannot see, or overrides
+/// that make its stat block invalid.
+priv fn check_bases(data: domain.EncounterData, owner: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    for a in data.adversaries {
+        let found = sql"""
+            SELECT data::text FROM library_entry
+            WHERE id = (${a.base}::text)::uuid AND section = 'adversaries'
+                AND (owner_id IS NULL OR owner_id = (${owner}::text)::uuid)
+        """.scalar_opt<str>()?
+        let .Some(json) = found else { return .Some("An adversary in this encounter no longer exists.") }
+        let decoded: Option<domain.StatBlock> = try std.json.decode<domain.StatBlock>(json)
+        let .Some(base) = decoded else { return .Some("An adversary in this encounter cannot be read.") }
+        let used = domain.apply_patch(base, a.overrides)
+        if domain.check_stat_block(used) is .Some(problem) { return .Some("${used.name}: $problem") }
+    }
+    .None
+}
+
+/// The stored encounters of a user, or only `id` when it is not empty, with their bases.
+/// Items that no longer exist are left out.
+priv fn read_encounters(owner: str, id: str) -> Option<contract.EncounterList> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"""
+        SELECT id::text AS id, version, (plan || jsonb_build_object('name', name, 'notes', notes))::text AS data
+        FROM encounter
+        WHERE owner_id = (${owner}::text)::uuid AND (${id}::text = '' OR id = nullif(${id}::text, '')::uuid)
+        ORDER BY updated_at DESC, id
+    """.query_as<EncounterRow>()?
+    let base_rows = sql"""
+        SELECT id::text AS id, data::text AS data, hidden AS deleted FROM library_entry
+        WHERE section = 'adversaries' AND (owner_id IS NULL OR owner_id = (${owner}::text)::uuid)
+            AND id::text IN (
+                SELECT a ->> 'base' FROM encounter c, jsonb_array_elements(c.plan -> 'adversaries') AS a
+                WHERE c.owner_id = (${owner}::text)::uuid AND (${id}::text = '' OR c.id = nullif(${id}::text, '')::uuid)
+            )
+        ORDER BY id
+    """.query_as<BaseRow>()?
+    let item_rows = sql"""
+        SELECT id::text AS id FROM library_entry
+        WHERE section = 'items' AND (owner_id IS NULL OR owner_id = (${owner}::text)::uuid)
+    """.query_as<KeyRow>()?
+    let items: Set<str> = Set.new<str>()
+    for row in item_rows { let _ = items.insert(row.id.clone()) }
+
+    let bases: Vec<contract.Base> = []
+    let stats: Map<str, domain.StatBlock> = Map.new<str, domain.StatBlock>()
+    for row in base_rows {
+        let decoded: Option<domain.StatBlock> = try std.json.decode<domain.StatBlock>(row.data)
+        let .Some(block) = decoded else { return .None }
+        stats.insert(row.id.clone(), block.clone())
+        bases.push(contract.Base { id: row.id.clone(), data: block.clone(), deleted: row.deleted })
+    }
+    let encounters: Vec<contract.Encounter> = []
+    for row in rows {
+        let decoded: Option<domain.EncounterData> = try std.json.decode<domain.EncounterData>(row.data)
+        let .Some(stored) = decoded else { return .None }
+        let data = server.without_missing_items(stored, items)
+        let budget = domain.encounter_budget(data, domain.count_adversaries(data, stats).view_of())
+        encounters.push(contract.Encounter { id: row.id.clone(), version: row.version, data: move data, budget: move budget })
+    }
+    .Some(contract.EncounterList { items: move encounters, bases: move bases })
+}
+
+pub fn without_missing_items(stored: domain.EncounterData, items: Set<str>) -> domain.EncounterData {
+    let data = stored.clone()
+    let loot: Vec<domain.Loot> = []
+    for l in stored.loot {
+        if items.contains(l.item_id) { loot.push(l.clone()) }
+    }
+    data.loot = move loot
+    for i in 0..data.adversaries.len() {
+        let kept: Vec<str> = []
+        for item in data.adversaries[i].item_ids {
+            if items.contains(item) { kept.push(item.clone()) }
+        }
+        data.adversaries[i].item_ids = move kept
+    }
+    data
+}
+
+priv fn encounters_response(status: u16, owner: str, id: str) -> http.Response needs { sql.Db } fails { sql.Error } {
+    match server.read_encounters(owner, id)? {
+        .Some(list) => http.Response.json<contract.EncounterList>(status, list.clone()),
+        .None => server.error(500, "A stored encounter cannot be read."),
+    }
+}
+
+pub fn list_encounters(req: http.Request, secure: bool) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let .Some(session) = server.find_session(req)? else { return server.encounters_response(200, NOBODY, "")? }
+    let response = server.encounters_response(200, session.user_id, "")?
     server.with_session_cookie(move response, session.token, secure)
 }
 
 /// The first write of a visitor creates the guest.
 pub fn create_encounter(req: http.Request, secure: bool) -> http.Response needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
     let .Some(text) = server.body_text(req) else { return server.error(400, "The request is not valid UTF-8.") }
-    let input = try { std.json.decode<contract.NewEncounter>(text)? } catch {
-        std.json.Bad => return server.error(400, "The request is not an encounter."),
+    let draft = match server.draft_encounter(text) {
+        .Ok(found) => found,
+        .Err(no) => return server.error(no.status, no.message),
     }
-    let name = input.name.trim()
-    if domain.check_encounter(name, input.notes) is .Some(problem) { return server.error(422, problem.message()) }
+    let found = server.find_session(req)?
+    let known = if found is .Some(s) { s.user_id.clone() } else { NOBODY.clone() }
+    if server.check_bases(draft.data, known)? is .Some(problem) { return server.error(422, problem) }
 
-    let session: server.Session = match move server.find_session(req)? {
-        .Some(found) => move found,
+    let session: server.Session = match move found {
+        .Some(existing) => move existing,
         .None => {
             let .Some(created) = server.create_guest()? else { return server.error(429, "Too many new visitors. Try again in a minute.") }
             move created
@@ -60,35 +175,51 @@ pub fn create_encounter(req: http.Request, secure: bool) -> http.Response needs 
     }
     let owned = sql"SELECT count(*) FROM encounter WHERE owner_id = (${session.user_id}::text)::uuid".scalar<i64>()?
     if owned >= MAX_ENCOUNTERS_PER_USER { return server.error(403, "You have reached the limit of 200 encounters.") }
-    let row = sql"INSERT INTO encounter(owner_id, name, notes) VALUES ((${session.user_id}::text)::uuid, ${name}, ${input.notes}) RETURNING id::text AS id, name, notes, version".returning_one<EncounterRow>()?
-    let response = http.Response.json<contract.Encounter>(201, server.to_contract(row))
-    server.with_session_cookie(move response, session.token, secure)
+    let plan = std.json.encode(draft.data)
+    let row = sql"""
+        INSERT INTO encounter(owner_id, name, notes, plan)
+        VALUES ((${session.user_id}::text)::uuid, ${draft.data.name}, ${draft.data.notes}, (${plan}::text)::jsonb)
+        RETURNING id::text AS id
+    """.returning_one<KeyRow>()?
+    server.with_session_cookie(server.encounters_response(201, session.user_id, row.id)?, session.token, secure)
 }
 
-pub fn update_encounter(req: http.Request, secure: bool) -> http.Response needs { sql.Db } fails { sql.Error } {
-    let id: str = (req.param(0u64) ?? "").clone()
-    if !domain.is_uuid(id) { return server.error(404, "No such encounter.") }
+/// Explains why a write by this user matched nothing.
+priv fn encounter_refusal(id: str, owner: str) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let exists = sql"SELECT count(*) FROM encounter WHERE id = (${id}::text)::uuid AND owner_id = (${owner}::text)::uuid".scalar<i64>()?
+    if exists == 0 {
+        server.error(404, "No such encounter.")
+    } else {
+        server.error(409, "This encounter was changed elsewhere.")
+    }
+}
+
+pub fn update_encounter(req: http.Request, id: str, secure: bool) -> http.Response needs { sql.Db } fails { sql.Error } {
     let .Some(text) = server.body_text(req) else { return server.error(400, "The request is not valid UTF-8.") }
-    let input = try { std.json.decode<contract.EncounterUpdate>(text)? } catch {
-        std.json.Bad => return server.error(400, "The request is not an encounter."),
+    let draft = match server.draft_encounter(text) {
+        .Ok(found) => found,
+        .Err(no) => return server.error(no.status, no.message),
     }
-    let name = input.name.trim()
-    if domain.check_encounter(name, input.notes) is .Some(problem) { return server.error(422, problem.message()) }
     let .Some(session) = server.find_session(req)? else { return server.error(401, "Your guest session has ended.") }
+    if server.check_bases(draft.data, session.user_id)? is .Some(problem) { return server.error(422, problem) }
 
-    let updated = sql"UPDATE encounter SET name = ${name}, notes = ${input.notes}, version = version + 1, updated_at = now() WHERE id = (${id}::text)::uuid AND owner_id = (${session.user_id}::text)::uuid AND version = ${input.version} RETURNING id::text AS id, name, notes, version".returning_opt<EncounterRow>()?
+    let plan = std.json.encode(draft.data)
+    let updated = sql"""
+        UPDATE encounter SET name = ${draft.data.name}, notes = ${draft.data.notes}, plan = (${plan}::text)::jsonb,
+            version = version + 1, updated_at = now()
+        WHERE id = (${id}::text)::uuid AND owner_id = (${session.user_id}::text)::uuid AND version = ${draft.version}
+        RETURNING id::text AS id
+    """.returning_opt<KeyRow>()?
     match move updated {
-        .Some(row) => {
-            let response = http.Response.json<contract.Encounter>(200, server.to_contract(row))
-            server.with_session_cookie(move response, session.token, secure)
-        }
-        .None => {
-            let exists = sql"SELECT count(*) FROM encounter WHERE id = (${id}::text)::uuid AND owner_id = (${session.user_id}::text)::uuid".scalar<i64>()?
-            if exists == 0 {
-                server.error(404, "No such encounter.")
-            } else {
-                server.error(409, "This encounter was changed elsewhere.")
-            }
-        }
+        .Some(row) => server.with_session_cookie(server.encounters_response(200, session.user_id, row.id)?, session.token, secure),
+        .None => server.encounter_refusal(id, session.user_id)?,
     }
 }
+
+pub fn delete_encounter(req: http.Request, id: str, secure: bool) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let .Some(session) = server.find_session(req)? else { return server.error(401, "Your guest session has ended.") }
+    let deleted = sql"DELETE FROM encounter WHERE id = (${id}::text)::uuid AND owner_id = (${session.user_id}::text)::uuid".exec()?
+    if deleted == 0 { return server.error(404, "No such encounter.") }
+    server.with_session_cookie(http.Response.status(204), session.token, secure)
+}
+

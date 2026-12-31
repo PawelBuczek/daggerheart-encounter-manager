@@ -1,0 +1,493 @@
+/// The state of the encounter builder. The draft holds overrides as patches; the stat
+/// form edits one adversary's values in play, and the patch is what differs from its base.
+namespace web
+
+pub enum EncounterMsg {
+    New
+    Select(str)
+    Reload
+    Save
+    Discard
+    Delete
+    ConfirmDelete
+    CancelDelete
+    SetName(str)
+    SetDescription(str)
+    SetNotes(str)
+    SetPartySize(u64)
+    SetPartyTier(u64)
+    UseParty
+    SetPace(domain.Pace)
+    ToggleDamage
+    SetChallenge(Option<domain.Challenge>)
+    Search(str)
+    AddAdversary(str)
+    SetQuantity(u64, u64)
+    RemoveAdversary(u64)
+    SetAdversaryNotes(u64, str)
+    GiveItem(u64, str)
+    TakeItem(u64, str)
+    EditStats(u64)
+    CloseStats
+    ResetStat(u64, domain.StatField)
+    ResetStats(u64)
+    AddLoot(str)
+    SetLootQuantity(u64, u64)
+    RemoveLoot(u64)
+}
+
+/// An adversary the search offers.
+pub struct Found {
+    pub id: str
+    pub stats: domain.StatBlock
+}
+
+pub struct Builder {
+    pub items: Vec<contract.Encounter> = []
+    pub bases: Vec<contract.Base> = []
+    /// Id of the encounter in the editor, empty for one not saved yet.
+    pub selected: str = ""
+    pub version: i64 = 0
+    pub draft: domain.EncounterData = domain.EncounterData { challenge_override: .None }
+    /// The draft as last loaded or saved.
+    pub clean: domain.EncounterData = domain.EncounterData { challenge_override: .None }
+    /// What the save on its way holds.
+    pub sent: domain.EncounterData = domain.EncounterData { challenge_override: .None }
+    pub saving: bool = false
+    pub confirming: bool = false
+    pub status: str = ""
+    pub query: str = ""
+    pub found: Vec<Found> = []
+    pub searching: bool = false
+    /// The search changed while a request was on its way.
+    pub stale: bool = false
+    /// Index of the adversary whose stats are open.
+    pub editing: Option<u64> = .None
+    pub editor: Shelf = Shelf { section: .Adversaries }
+    /// Why the stat form cannot be read, or empty.
+    pub stat_error: str = ""
+}
+
+pub fn Builder.dirty(b: Builder) -> bool { b.draft != b.clean || !b.stat_error.is_empty() }
+
+pub fn Builder.base(b: Builder, id: str) -> Option<domain.StatBlock> {
+    for base in b.bases {
+        if base.id == id { return .Some(base.data.clone()) }
+    }
+    .None
+}
+
+pub fn Builder.deleted(b: Builder, id: str) -> bool {
+    for base in b.bases {
+        if base.id == id { return base.deleted }
+    }
+    false
+}
+
+/// The budget of the draft as it stands.
+pub fn Builder.budget(b: Builder) -> domain.Budget {
+    let stats: Map<str, domain.StatBlock> = Map.new<str, domain.StatBlock>()
+    for base in b.bases { stats.insert(base.id.clone(), base.data.clone()) }
+    domain.encounter_budget(b.draft, domain.count_adversaries(b.draft, stats).view_of())
+}
+
+/// Size and tier of a party of heroes: the tier follows the highest level.
+pub fn party_of(heroes: Shelf) -> Option<(u64, u64)> {
+    if heroes.entries.is_empty() { return .None }
+    let highest: u64 = 1u64
+    for entry in heroes.entries {
+        let level: Option<u64> = try std.num.parse_u64(entry.form.hero.level)
+        if level is .Some(n) && n > highest { highest = n }
+    }
+    let size = heroes.entries.len()
+    let capped = if size > domain.MAX_PARTY_SIZE { domain.MAX_PARTY_SIZE } else { size }
+    .Some((capped, domain.tier_of_level(highest)))
+}
+
+priv fn close_editor(mut b: Builder) {
+    b.editing = .None
+    b.stat_error = ""
+}
+
+priv fn load(mut b: Builder, move id: str, version: i64, data: domain.EncounterData) {
+    b.selected = move id
+    b.version = version
+    b.draft = data.clone()
+    b.clean = data.clone()
+    b.confirming = false
+    web.close_editor(mut b)
+}
+
+priv fn load_new(mut b: Builder, party: Option<(u64, u64)>) {
+    let data = domain.blank_encounter()
+    if party is .Some(found) {
+        data.party_size = found.0
+        data.party_tier = found.1
+    }
+    web.load(mut b, "", 0, data)
+}
+
+/// Gives an untouched new encounter the size and tier of the party.
+pub fn prefill_party(mut b: Builder, party: Option<(u64, u64)>) {
+    if party.is_some() && b.selected.is_empty() && !b.saving && !b.dirty() { web.load_new(mut b, party) }
+}
+
+/// Puts the server's copy of the selected encounter into the editor.
+priv fn show_selected(mut b: Builder) {
+    let found: Option<contract.Encounter> = .None
+    for item in b.items {
+        if item.id == b.selected { found = .Some(item.clone()) }
+    }
+    if found is .Some(item) {
+        web.load(mut b, item.id.clone(), item.version, item.data)
+    } else {
+        web.load_new(mut b, .None)
+    }
+}
+
+/// Switches the editor, unless that would lose unsent changes.
+priv fn may_switch(mut b: Builder) -> bool {
+    if b.saving {
+        b.status = "Saving, one moment."
+        false
+    } else if b.dirty() {
+        b.status = "Save or discard your changes first."
+        false
+    } else {
+        true
+    }
+}
+
+priv fn save_encounter(mut b: Builder, mut outbox: Vec<HostRequest>) {
+    if b.saving { return }
+    if !b.stat_error.is_empty() {
+        b.status = b.stat_error.clone()
+        return
+    }
+    let data = b.draft.clone()
+    data.name = data.name.trim().clone()
+    if domain.check_encounter_data(data) is .Some(problem) {
+        b.status = problem.clone()
+        return
+    }
+    for a in data.adversaries {
+        if b.base(a.base) is .Some(base) {
+            let used = domain.apply_patch(base, a.overrides)
+            if domain.check_stat_block(used) is .Some(problem) {
+                b.status = "${used.name}: $problem"
+                return
+            }
+        }
+    }
+    let method = if b.selected.is_empty() { "POST" } else { "PUT" }
+    let path = "/api/encounters"
+    if !b.selected.is_empty() {
+        path.push("/")
+        path.push(b.selected)
+    }
+    let body = std.json.encode(contract.Write { data: data.clone(), version: b.version })
+    outbox.push(HostRequest { method: method.clone(), path: move path, tag: "encounter save", body: move body })
+    b.sent = b.draft.clone()
+    b.saving = true
+    b.confirming = false
+    b.status = "Saving…"
+}
+
+pub fn request_encounters(mut b: Builder, mut outbox: Vec<HostRequest>) {
+    outbox.push(HostRequest { method: "GET", path: "/api/encounters", tag: "encounter list", body: "" })
+    b.status = "Loading…"
+}
+
+pub fn search_adversaries(mut b: Builder, mut outbox: Vec<HostRequest>) {
+    if b.searching {
+        b.stale = true
+        return
+    }
+    let path = "/api/library/adversaries?tier=0&q="
+    std.url.encode_component(mut path, b.query)
+    path.push("&category=")
+    outbox.push(HostRequest { method: "GET", path: move path, tag: "found", body: "" })
+    b.searching = true
+}
+
+priv fn add_adversary(mut b: Builder, id: str) {
+    let chosen: Option<domain.StatBlock> = .None
+    for f in b.found {
+        if f.id == id { chosen = .Some(f.stats.clone()) }
+    }
+    let .Some(stats) = chosen else { return }
+    if b.base(id) == .None { b.bases.push(contract.Base { id: id.clone(), data: stats.clone(), deleted: false }) }
+    // Adding one that is there without changes raises its number.
+    for i in 0..b.draft.adversaries.len() {
+        if b.draft.adversaries[i].base == id && b.draft.adversaries[i].overrides == domain.no_changes() {
+            if b.draft.adversaries[i].quantity < domain.MAX_QUANTITY { b.draft.adversaries[i].quantity += 1u64 }
+            return
+        }
+    }
+    b.draft.adversaries.push(domain.EncounterAdversary { base: id.clone(), overrides: domain.no_changes() })
+}
+
+priv fn open_stats(mut b: Builder, at: u64) {
+    if at >= b.draft.adversaries.len() { return }
+    let .Some(base) = b.base(b.draft.adversaries[at].base) else { return }
+    let used = domain.apply_patch(base, b.draft.adversaries[at].overrides)
+    b.editor = Shelf { section: .Adversaries, open: true, form: web.stat_editor_form(used) }
+    b.editing = .Some(at)
+    b.stat_error = ""
+}
+
+/// A change in the stat form of the open adversary.
+pub fn edit_stats(mut b: Builder, move msg: LibraryMsg, mut outbox: Vec<HostRequest>) {
+    let .Some(at) = b.editing else { return }
+    if at >= b.draft.adversaries.len() { return }
+    let .Some(base) = b.base(b.draft.adversaries[at].base) else { return }
+    web.update_shelf(mut b.editor, move msg, mut outbox)
+    match web.read_stat_form(b.editor.form) {
+        .Ok(edited) => {
+            b.draft.adversaries[at].overrides = domain.diff_stats(base, edited)
+            b.stat_error = ""
+        }
+        .Err(problem) => b.stat_error = problem.clone(),
+    }
+    b.status = b.stat_error.clone()
+}
+
+priv fn remove_at<T: std.Clone>(list: Vec<T>, at: u64) -> Vec<T> {
+    let kept: Vec<T> = []
+    for i in 0..list.len() {
+        if i != at && list.get_cloned(i) is .Some(entry) { kept.push(entry.clone()) }
+    }
+    kept
+}
+
+/// Changes to the contents of the draft.
+priv fn edit_draft(mut b: Builder, move msg: EncounterMsg, party: Option<(u64, u64)>) {
+    let adversaries = b.draft.adversaries.len()
+    match move msg {
+        .SetName(text) => b.draft.name = move text,
+        .SetDescription(text) => b.draft.description = move text,
+        .SetNotes(text) => b.draft.notes = move text,
+        .SetPartySize(size) => {
+            if size >= 1u64 && size <= domain.MAX_PARTY_SIZE { b.draft.party_size = size }
+        }
+        .SetPartyTier(tier) => b.draft.party_tier = tier,
+        .UseParty => {
+            if party is .Some(found) {
+                b.draft.party_size = found.0
+                b.draft.party_tier = found.1
+            }
+        }
+        .SetPace(pace) => b.draft.pace = pace,
+        .ToggleDamage => b.draft.boost_damage = !b.draft.boost_damage,
+        .SetChallenge(choice) => b.draft.challenge_override = choice,
+        .AddAdversary(id) => web.add_adversary(mut b, id),
+        .SetQuantity(at, n) => {
+            if at < adversaries && n >= 1u64 && n <= domain.MAX_QUANTITY { b.draft.adversaries[at].quantity = n }
+        }
+        .RemoveAdversary(at) => {
+            b.draft.adversaries = web.remove_at(b.draft.adversaries, at)
+            web.close_editor(mut b)
+        }
+        .SetAdversaryNotes(at, text) => {
+            if at < adversaries { b.draft.adversaries[at].notes = move text }
+        }
+        .GiveItem(at, id) => {
+            if at < adversaries && !b.draft.adversaries[at].item_ids.contains(id) {
+                b.draft.adversaries[at].item_ids.push(move id)
+            }
+        }
+        .TakeItem(at, id) => {
+            if at < adversaries {
+                let kept: Vec<str> = []
+                for other in b.draft.adversaries[at].item_ids {
+                    if other != id { kept.push(other.clone()) }
+                }
+                b.draft.adversaries[at].item_ids = move kept
+            }
+        }
+        .ResetStat(at, field) => {
+            if at < adversaries {
+                b.draft.adversaries[at].overrides.reset(field)
+                if b.editing == .Some(at) { web.open_stats(mut b, at) }
+            }
+        }
+        .ResetStats(at) => {
+            if at < adversaries {
+                b.draft.adversaries[at].overrides = domain.no_changes()
+                if b.editing == .Some(at) { web.open_stats(mut b, at) }
+            }
+        }
+        .AddLoot(id) => {
+            let listed = false
+            for l in b.draft.loot {
+                if l.item_id == id { listed = true }
+            }
+            if !listed { b.draft.loot.push(domain.Loot { item_id: move id }) }
+        }
+        .SetLootQuantity(at, n) => {
+            if at < b.draft.loot.len() && n >= 1u64 && n <= domain.MAX_QUANTITY { b.draft.loot[at].quantity = n }
+        }
+        .RemoveLoot(at) => b.draft.loot = web.remove_at(b.draft.loot, at),
+        .New | .Select(_) | .Reload | .Save | .Discard | .Delete | .ConfirmDelete | .CancelDelete
+            | .Search(_) | .EditStats(_) | .CloseStats => {}
+    }
+}
+
+/// `party` is the size and tier of the user's heroes, if there are any.
+pub fn update_builder(mut b: Builder, move msg: EncounterMsg, party: Option<(u64, u64)>, mut outbox: Vec<HostRequest>) {
+    match move msg {
+        .New => {
+            if web.may_switch(mut b) {
+                web.load_new(mut b, party)
+                b.status = ""
+            }
+        }
+        .Select(id) => {
+            if web.may_switch(mut b) {
+                b.selected = move id
+                web.show_selected(mut b)
+                b.status = ""
+            }
+        }
+        .Reload => {
+            if !b.saving {
+                // Reloading accepts the server's copy. A new encounter has none, so it stays.
+                if !b.selected.is_empty() {
+                    b.draft = b.clean.clone()
+                    web.close_editor(mut b)
+                }
+                web.request_encounters(mut b, mut outbox)
+            }
+        }
+        .Save => web.save_encounter(mut b, mut outbox),
+        .Discard => {
+            if !b.saving {
+                b.draft = b.clean.clone()
+                web.close_editor(mut b)
+                b.status = "Changes discarded."
+            }
+        }
+        .Delete => b.confirming = !b.saving,
+        .CancelDelete => b.confirming = false,
+        .ConfirmDelete => {
+            if !b.saving && b.confirming && !b.selected.is_empty() {
+                let path = "/api/encounters/${b.selected}"
+                outbox.push(HostRequest { method: "DELETE", path: move path, tag: "encounter delete", body: "" })
+                b.saving = true
+                b.confirming = false
+                b.status = "Deleting…"
+            }
+        }
+        .Search(text) => {
+            b.query = move text
+            web.search_adversaries(mut b, mut outbox)
+        }
+        .EditStats(at) => {
+            if b.stat_error.is_empty() { web.open_stats(mut b, at) } else { b.status = b.stat_error.clone() }
+        }
+        .CloseStats => {
+            if b.stat_error.is_empty() { web.close_editor(mut b) } else { b.status = b.stat_error.clone() }
+        }
+        other => {
+            web.edit_draft(mut b, move other, party)
+            if !b.saving { b.status = "" }
+        }
+    }
+}
+
+/// Takes the bases of a reply, keeping those of adversaries the draft has but has not saved.
+priv fn merge_bases(mut b: Builder, fresh: Vec<contract.Base>) {
+    let merged: Vec<contract.Base> = []
+    let known: Set<str> = Set.new<str>()
+    for base in fresh {
+        let _ = known.insert(base.id.clone())
+        merged.push(base.clone())
+    }
+    for base in b.bases {
+        if !known.contains(base.id) {
+            merged.push(contract.Base { id: base.id.clone(), data: base.data.clone(), deleted: base.deleted })
+        }
+    }
+    b.bases = move merged
+}
+
+priv fn listed_encounters(mut b: Builder, body: str) {
+    let .Ok(list) = try std.json.decode<contract.EncounterList>(body) else {
+        b.status = "The server sent a reply this page does not understand."
+        return
+    }
+    let dirty = b.dirty()
+    web.merge_bases(mut b, list.bases.clone())
+    b.items = list.items.clone()
+    // Changes made while the list was loading stay.
+    if !dirty && !b.saving && !b.selected.is_empty() {
+        let editing = b.editing
+        web.show_selected(mut b)
+        if editing is .Some(at) { web.open_stats(mut b, at) }
+    }
+    b.status = ""
+}
+
+priv fn saved_encounter(mut b: Builder, body: str) {
+    let .Ok(list) = try std.json.decode<contract.EncounterList>(body) else {
+        b.status = "The server sent a reply this page does not understand."
+        return
+    }
+    let .Some(item) = list.items.get_cloned(0u64) else { return }
+    web.merge_bases(mut b, list.bases.clone())
+    // The editor cannot switch while saving, so the reply belongs to it.
+    b.selected = item.id.clone()
+    b.version = item.version
+    b.clean = item.data.clone()
+    if b.draft == b.sent { b.draft = item.data.clone() }
+    let rest: Vec<contract.Encounter> = [item.clone()]
+    for other in b.items {
+        if other.id != item.id {
+            rest.push(contract.Encounter { id: other.id.clone(), version: other.version, data: other.data.clone(), budget: other.budget.clone() })
+        }
+    }
+    b.items = move rest
+    b.status = "Saved."
+}
+
+priv fn deleted_encounter(mut b: Builder) {
+    let rest: Vec<contract.Encounter> = []
+    for other in b.items {
+        if other.id != b.selected {
+            rest.push(contract.Encounter { id: other.id.clone(), version: other.version, data: other.data.clone(), budget: other.budget.clone() })
+        }
+    }
+    b.items = move rest
+    web.load_new(mut b, .None)
+    b.status = "Deleted."
+}
+
+/// Applies a reply to a `list`, `save` or `delete` request of the builder.
+pub fn respond_builder(mut b: Builder, kind: str, response: HostResponse) {
+    if kind != "list" { b.saving = false }
+    if response.status < 200u64 || response.status >= 300u64 {
+        b.status = web.failure_text(response)
+    } else if kind == "list" {
+        web.listed_encounters(mut b, response.body)
+    } else if kind == "save" {
+        web.saved_encounter(mut b, response.body)
+    } else {
+        web.deleted_encounter(mut b)
+    }
+}
+
+pub fn found_adversaries(mut b: Builder, response: HostResponse, mut outbox: Vec<HostRequest>) {
+    b.searching = false
+    if b.stale {
+        b.stale = false
+        web.search_adversaries(mut b, mut outbox)
+        return
+    }
+    if response.status < 200u64 || response.status >= 300u64 {
+        b.status = web.failure_text(response)
+        return
+    }
+    let .Ok(page) = try std.json.decode<contract.Page<domain.StatBlock>>(response.body) else { return }
+    b.found = []
+    for r in page.items { b.found.push(Found { id: r.id.clone(), stats: r.data.clone() }) }
+}

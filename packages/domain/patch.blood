@@ -1,0 +1,207 @@
+/// Per-encounter changes to a base adversary. Only changed fields are stored, so the
+/// others keep following the base.
+namespace domain
+
+@derive(std.Json, Eq, Show)
+pub struct StatBlockPatch {
+    pub name: Option<str>,
+    pub tier: Option<u64>,
+    pub kind: Option<AdversaryType>,
+    pub description: Option<str>,
+    pub motives: Option<str>,
+    pub stat_difficulty: Option<u64>,
+    /// 0 removes the threshold the base has.
+    pub major_threshold: Option<u64>,
+    pub severe_threshold: Option<u64>,
+    pub hp: Option<u64>,
+    pub stress: Option<u64>,
+    pub attack_modifier: Option<i64>,
+    pub attack_name: Option<str>,
+    pub attack_range: Option<AttackRange>,
+    pub damage: Option<str>,
+    pub damage_type: Option<DamageType>,
+    /// The two lists are replaced as a whole.
+    pub experiences: Option<Vec<Experience>>,
+    pub features: Option<Vec<Feature>>,
+}
+
+@derive(Copy, Eq, Show)
+pub enum StatField {
+    Name
+    Tier
+    Kind
+    Description
+    Motives
+    Difficulty
+    Major
+    Severe
+    Hp
+    Stress
+    Modifier
+    AttackName
+    Range
+    Damage
+    Type
+    Experiences
+    Features
+}
+
+pub fn StatField.label(f: StatField) -> str {
+    match f {
+        .Name => "Name",
+        .Tier => "Tier",
+        .Kind => "Type",
+        .Description => "Description",
+        .Motives => "Motives and tactics",
+        .Difficulty => "Difficulty",
+        .Major => "Major threshold",
+        .Severe => "Severe threshold",
+        .Hp => "HP",
+        .Stress => "Stress",
+        .Modifier => "Attack modifier",
+        .AttackName => "Standard attack",
+        .Range => "Range",
+        .Damage => "Damage dice",
+        .Type => "Damage type",
+        .Experiences => "Experiences",
+        .Features => "Features",
+    }
+}
+
+pub fn no_changes() -> StatBlockPatch {
+    StatBlockPatch {
+        name: .None, tier: .None, kind: .None, description: .None, motives: .None, stat_difficulty: .None,
+        major_threshold: .None, severe_threshold: .None, hp: .None, stress: .None, attack_modifier: .None,
+        attack_name: .None, attack_range: .None, damage: .None, damage_type: .None, experiences: .None,
+        features: .None,
+    }
+}
+
+priv fn threshold(base: Option<u64>, change: Option<u64>) -> Option<u64> {
+    match change {
+        .Some(0u64) => .None,
+        .Some(value) => .Some(value),
+        .None => base,
+    }
+}
+
+/// The statistics used in play.
+pub fn apply_patch(base: StatBlock, p: StatBlockPatch) -> StatBlock {
+    let s = base.clone()
+    if p.name is .Some(v) { s.name = v.clone() }
+    if p.tier is .Some(v) { s.tier = v }
+    if p.kind is .Some(v) { s.kind = v }
+    if p.description is .Some(v) { s.description = v.clone() }
+    if p.motives is .Some(v) { s.motives = v.clone() }
+    if p.stat_difficulty is .Some(v) { s.stat_difficulty = v }
+    s.major_threshold = domain.threshold(base.major_threshold, p.major_threshold)
+    s.severe_threshold = domain.threshold(base.severe_threshold, p.severe_threshold)
+    if p.hp is .Some(v) { s.hp = v }
+    if p.stress is .Some(v) { s.stress = v }
+    if p.attack_modifier is .Some(v) { s.attack_modifier = v }
+    if p.attack_name is .Some(v) { s.attack_name = v.clone() }
+    if p.attack_range is .Some(v) { s.attack_range = v }
+    if p.damage is .Some(v) { s.damage = v.clone() }
+    if p.damage_type is .Some(v) { s.damage_type = v }
+    if p.experiences is .Some(v) { s.experiences = v.clone() }
+    if p.features is .Some(v) { s.features = v.clone() }
+    s
+}
+
+/// The changes that turn `base` into `edited`.
+pub fn diff_stats(base: StatBlock, edited: StatBlock) -> StatBlockPatch {
+    let p = domain.no_changes()
+    if edited.name != base.name { p.name = .Some(edited.name.clone()) }
+    if edited.tier != base.tier { p.tier = .Some(edited.tier) }
+    if edited.kind != base.kind { p.kind = .Some(edited.kind) }
+    if edited.description != base.description { p.description = .Some(edited.description.clone()) }
+    if edited.motives != base.motives { p.motives = .Some(edited.motives.clone()) }
+    if edited.stat_difficulty != base.stat_difficulty { p.stat_difficulty = .Some(edited.stat_difficulty) }
+    if edited.major_threshold != base.major_threshold { p.major_threshold = .Some(edited.major_threshold ?? 0u64) }
+    if edited.severe_threshold != base.severe_threshold { p.severe_threshold = .Some(edited.severe_threshold ?? 0u64) }
+    if edited.hp != base.hp { p.hp = .Some(edited.hp) }
+    if edited.stress != base.stress { p.stress = .Some(edited.stress) }
+    if edited.attack_modifier != base.attack_modifier { p.attack_modifier = .Some(edited.attack_modifier) }
+    if edited.attack_name != base.attack_name { p.attack_name = .Some(edited.attack_name.clone()) }
+    if edited.attack_range != base.attack_range { p.attack_range = .Some(edited.attack_range) }
+    if edited.damage != base.damage { p.damage = .Some(edited.damage.clone()) }
+    if edited.damage_type != base.damage_type { p.damage_type = .Some(edited.damage_type) }
+    if edited.experiences != base.experiences { p.experiences = .Some(edited.experiences.clone()) }
+    if edited.features != base.features { p.features = .Some(edited.features.clone()) }
+    p
+}
+
+pub fn StatBlockPatch.changed(p: StatBlockPatch) -> Vec<StatField> {
+    let fields: Vec<StatField> = []
+    if p.name.is_some() { fields.push(.Name) }
+    if p.tier.is_some() { fields.push(.Tier) }
+    if p.kind.is_some() { fields.push(.Kind) }
+    if p.description.is_some() { fields.push(.Description) }
+    if p.motives.is_some() { fields.push(.Motives) }
+    if p.stat_difficulty.is_some() { fields.push(.Difficulty) }
+    if p.major_threshold.is_some() { fields.push(.Major) }
+    if p.severe_threshold.is_some() { fields.push(.Severe) }
+    if p.hp.is_some() { fields.push(.Hp) }
+    if p.stress.is_some() { fields.push(.Stress) }
+    if p.attack_modifier.is_some() { fields.push(.Modifier) }
+    if p.attack_name.is_some() { fields.push(.AttackName) }
+    if p.attack_range.is_some() { fields.push(.Range) }
+    if p.damage.is_some() { fields.push(.Damage) }
+    if p.damage_type.is_some() { fields.push(.Type) }
+    if p.experiences.is_some() { fields.push(.Experiences) }
+    if p.features.is_some() { fields.push(.Features) }
+    fields
+}
+
+/// Lets `field` follow the base again.
+pub fn StatBlockPatch.reset(mut p: StatBlockPatch, field: StatField) {
+    match field {
+        .Name => p.name = .None,
+        .Tier => p.tier = .None,
+        .Kind => p.kind = .None,
+        .Description => p.description = .None,
+        .Motives => p.motives = .None,
+        .Difficulty => p.stat_difficulty = .None,
+        .Major => p.major_threshold = .None,
+        .Severe => p.severe_threshold = .None,
+        .Hp => p.hp = .None,
+        .Stress => p.stress = .None,
+        .Modifier => p.attack_modifier = .None,
+        .AttackName => p.attack_name = .None,
+        .Range => p.attack_range = .None,
+        .Damage => p.damage = .None,
+        .Type => p.damage_type = .None,
+        .Experiences => p.experiences = .None,
+        .Features => p.features = .None,
+    }
+}
+
+priv fn threshold_text(n: Option<u64>) -> str {
+    match n {
+        .Some(value) => "$value",
+        .None => "none",
+    }
+}
+
+/// A short form of one field, to show what an override replaces.
+pub fn StatBlock.field_text(s: StatBlock, field: StatField) -> str {
+    match field {
+        .Name => s.name.clone(),
+        .Tier => "${s.tier}",
+        .Kind => s.kind.label(),
+        .Description => s.description.clone(),
+        .Motives => s.motives.clone(),
+        .Difficulty => "${s.stat_difficulty}",
+        .Major => domain.threshold_text(s.major_threshold),
+        .Severe => domain.threshold_text(s.severe_threshold),
+        .Hp => "${s.hp}",
+        .Stress => "${s.stress}",
+        .Modifier => "${s.attack_modifier}",
+        .AttackName => s.attack_name.clone(),
+        .Range => s.attack_range.label(),
+        .Damage => s.damage.clone(),
+        .Type => s.damage_type.label(),
+        .Experiences => "${s.experiences.len()} listed",
+        .Features => "${s.features.len()} listed",
+    }
+}

@@ -1,0 +1,209 @@
+/// What an encounter holds, and the battle point budget of the SRD 2.0,
+/// "Building Balanced Encounters".
+namespace domain
+
+/// How long or hard a fight the game master wants.
+@derive(std.Json, Copy, Eq, Show)
+pub enum Pace {
+    Easier
+    Normal
+    Harder
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum Challenge {
+    Under
+    Balanced
+    Over
+}
+
+@derive(std.Json, Eq, Show)
+pub struct EncounterAdversary {
+    /// Id of the adversary in the library.
+    pub base: str,
+    pub quantity: u64 = 1u64,
+    pub overrides: StatBlockPatch,
+    pub notes: str = "",
+    /// Ids of library items it carries.
+    pub item_ids: Vec<str> = [],
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Loot {
+    pub item_id: str,
+    pub quantity: u64 = 1u64,
+}
+
+/// Every field has a default, so encounters saved before the builder still load.
+@derive(std.Json, Eq, Show)
+pub struct EncounterData {
+    pub name: str = "",
+    pub notes: str = "",
+    pub description: str = "",
+    pub party_size: u64 = 4u64,
+    pub party_tier: u64 = 1u64,
+    pub pace: Pace = .Normal,
+    /// All adversaries deal an extra 1d4 (or +2) damage.
+    pub boost_damage: bool = false,
+    /// Replaces the calculated challenge.
+    pub challenge_override: Option<Challenge>,
+    pub adversaries: Vec<EncounterAdversary> = [],
+    pub loot: Vec<Loot> = [],
+}
+
+pub const MAX_PARTY_SIZE: u64 = 12u64
+pub const MAX_ENCOUNTER_ADVERSARIES: u64 = 30u64
+pub const MAX_QUANTITY: u64 = 99u64
+pub const MAX_LOOT: u64 = 50u64
+
+pub fn blank_encounter() -> EncounterData { EncounterData { challenge_override: .None } }
+
+pub fn Pace.label(p: Pace) -> str {
+    match p {
+        .Easier => "Easier or shorter",
+        .Normal => "Normal",
+        .Harder => "Harder or longer",
+    }
+}
+
+pub fn Challenge.label(c: Challenge) -> str {
+    match c {
+        .Under => "Under budget",
+        .Balanced => "Balanced",
+        .Over => "Over budget",
+    }
+}
+
+pub fn tier_of_level(level: u64) -> u64 {
+    if level <= 1u64 {
+        1u64
+    } else if level <= 4u64 {
+        2u64
+    } else if level <= 7u64 {
+        3u64
+    } else {
+        4u64
+    }
+}
+
+/// Battle points for one adversary. Minions are paid for in groups instead, one point each.
+pub fn adversary_cost(kind: AdversaryType) -> u64 {
+    match kind {
+        .Minion | .Social | .Support => 1u64,
+        .Horde | .Ranged | .Skulk | .Standard => 2u64,
+        .Leader => 3u64,
+        .Bruiser => 4u64,
+        .Solo => 5u64,
+    }
+}
+
+/// One encounter adversary, with its overrides applied.
+pub struct Counted {
+    pub base: str
+    pub kind: AdversaryType
+    pub tier: u64
+    pub quantity: u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Adjustment {
+    pub reason: str,
+    pub points: i64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Budget {
+    pub budget: i64,
+    pub spent: i64,
+    pub adjustments: Vec<Adjustment>,
+    /// From `spent` and `budget`; an override is not applied.
+    pub challenge: Challenge,
+}
+
+/// Adversaries whose base is unknown are left out.
+pub fn count_adversaries(e: EncounterData, bases: Map<str, StatBlock>) -> Vec<Counted> {
+    let counted: Vec<Counted> = []
+    for a in e.adversaries {
+        if bases.lookup(a.base) is .Some(base) {
+            let used = domain.apply_patch(base, a.overrides)
+            counted.push(Counted { base: a.base.clone(), kind: used.kind, tier: used.tier, quantity: a.quantity })
+        }
+    }
+    counted
+}
+
+priv fn adjust(mut list: Vec<Adjustment>, reason: str, points: i64) {
+    list.push(Adjustment { reason: reason.clone(), points })
+}
+
+pub fn encounter_budget(e: EncounterData, adversaries: [Counted]) -> Budget {
+    let size = if e.party_size == 0u64 { 1u64 } else { e.party_size }
+    let spent: u64 = 0u64
+    let solos: u64 = 0u64
+    let lower_tier = false
+    let big = false
+    // Minions of one kind are grouped even when listed twice.
+    let minions: Map<str, u64> = Map.new<str, u64>()
+    for a in adversaries {
+        if a.kind == .Minion {
+            let so_far = minions.lookup(a.base) ?? 0u64
+            minions.insert(a.base.clone(), so_far + a.quantity)
+        } else {
+            spent += domain.adversary_cost(a.kind) * a.quantity
+        }
+        if a.kind == .Solo { solos += a.quantity }
+        if a.kind == .Bruiser || a.kind == .Horde || a.kind == .Leader || a.kind == .Solo { big = true }
+        if a.tier < e.party_tier { lower_tier = true }
+    }
+    // An incomplete group costs a full point.
+    for a in adversaries {
+        if a.kind == .Minion && minions.remove(a.base) is .Some(count) { spent += (count + size - 1u64) / size }
+    }
+
+    let adjustments: Vec<Adjustment> = []
+    match e.pace {
+        .Easier => domain.adjust(mut adjustments, "Easier or shorter fight", -1),
+        .Harder => domain.adjust(mut adjustments, "Harder or longer fight", 2),
+        .Normal => {}
+    }
+    if e.boost_damage { domain.adjust(mut adjustments, "Extra damage for all adversaries", -2) }
+    if !adversaries.is_empty() {
+        if solos >= 2u64 { domain.adjust(mut adjustments, "Two or more Solos", -2) }
+        if lower_tier { domain.adjust(mut adjustments, "An adversary from a lower tier", 1) }
+        if !big { domain.adjust(mut adjustments, "No Bruisers, Hordes, Leaders or Solos", 1) }
+    }
+    let budget: i64 = 3 * size.to_i64() + 2
+    for a in adjustments { budget += a.points }
+    let total = spent.to_i64()
+    let challenge: Challenge = if total < budget { .Under } else if total == budget { .Balanced } else { .Over }
+    Budget { budget, spent: total, adjustments: move adjustments, challenge }
+}
+
+priv fn check_ids(ids: Vec<str>) -> Option<str> {
+    if ids.len() > MAX_NPC_ITEMS { return .Some("At most 50 items.") }
+    for id in ids {
+        if !domain.is_uuid(id) { return .Some("An item reference is not valid.") }
+    }
+    .None
+}
+
+/// Everything but the stat blocks, which need their bases.
+pub fn check_encounter_data(e: EncounterData) -> Option<str> {
+    if domain.check_encounter(e.name, e.notes) is .Some(problem) { return .Some(problem.message()) }
+    if domain.check_text("Description", e.description, MAX_NOTES_CHARS, false) is .Some(problem) { return .Some(problem.clone()) }
+    if e.party_size < 1u64 || e.party_size > MAX_PARTY_SIZE { return .Some("Party size must be from 1 to 12.") }
+    if e.party_tier < 1u64 || e.party_tier > 4u64 { return .Some("Party tier must be from 1 to 4.") }
+    if e.adversaries.len() > MAX_ENCOUNTER_ADVERSARIES { return .Some("At most 30 adversary entries.") }
+    for a in e.adversaries {
+        if !domain.is_uuid(a.base) { return .Some("An adversary reference is not valid.") }
+        if a.quantity < 1u64 || a.quantity > MAX_QUANTITY { return .Some("Quantities must be from 1 to 99.") }
+        if domain.check_text("Adversary notes", a.notes, MAX_NOTES_CHARS, false) is .Some(problem) { return .Some(problem.clone()) }
+        if domain.check_ids(a.item_ids) is .Some(problem) { return .Some(problem.clone()) }
+    }
+    if e.loot.len() > MAX_LOOT { return .Some("At most 50 kinds of loot.") }
+    for l in e.loot {
+        if !domain.is_uuid(l.item_id) { return .Some("An item reference is not valid.") }
+        if l.quantity < 1u64 || l.quantity > MAX_QUANTITY { return .Some("Quantities must be from 1 to 99.") }
+    }
+    .None
+}
