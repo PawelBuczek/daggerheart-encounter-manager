@@ -1,0 +1,322 @@
+/// The live run screen and its state. Every change is saved at once; while one save is on
+/// its way, later changes wait and are sent together.
+namespace web
+
+pub enum RunMsg {
+    Start(str)
+    Choose(str)
+    Back
+    Reload
+    Retry
+    Undo
+    Fear(bool)
+    Mark(u64, domain.Track, bool)
+    Toggle(u64, domain.Condition)
+    Spotlight(u64)
+    Defeat(u64)
+    ToggleEnded
+    Delete
+    ConfirmDelete
+    CancelDelete
+}
+
+pub struct StoredRun {
+    pub id: str
+    pub version: i64
+    pub data: domain.RunData
+}
+
+pub struct RunState {
+    pub runs: Vec<StoredRun> = []
+    /// Id of the open run, or empty.
+    pub selected: str = ""
+    pub version: i64 = 0
+    pub data: domain.RunData = domain.RunData { name: "", spotlight: .None }
+    pub history: Vec<domain.RunData> = []
+    pub sending: bool = false
+    /// There are changes the server does not have and that are not on their way.
+    pub unsaved: bool = false
+    pub confirming: bool = false
+    pub status: str = ""
+}
+
+const MAX_UNDO: u64 = 50u64
+
+priv fn send_run(mut r: RunState, mut outbox: Vec<HostRequest>) {
+    if r.sending {
+        r.unsaved = true
+        return
+    }
+    let body = std.json.encode(contract.Write { data: r.data.clone(), version: r.version })
+    let path = "/api/runs/${r.selected}"
+    outbox.push(HostRequest { method: "PUT", path: move path, tag: "run save", body: move body })
+    r.sending = true
+    r.unsaved = false
+    r.status = "Saving…"
+}
+
+priv fn open_run(mut r: RunState, id: str) {
+    for run in r.runs {
+        if run.id == id {
+            r.selected = run.id.clone()
+            r.version = run.version
+            r.data = run.data.clone()
+            r.history = []
+            r.confirming = false
+            r.status = ""
+        }
+    }
+}
+
+/// Keeps the list in step with the open run.
+priv fn keep(mut r: RunState) {
+    for i in 0..r.runs.len() {
+        if r.runs[i].id == r.selected {
+            r.runs[i].data = r.data.clone()
+            r.runs[i].version = r.version
+        }
+    }
+}
+
+priv fn busy(mut r: RunState) -> bool {
+    if r.sending || r.unsaved { r.status = "Wait for the save, or retry it, first." }
+    r.sending || r.unsaved
+}
+
+priv fn change_run(mut r: RunState, move msg: RunMsg, mut outbox: Vec<HostRequest>) {
+    if r.selected.is_empty() { return }
+    let before = r.data.clone()
+    match move msg {
+        .Fear(up) => r.data.add_fear(up),
+        .Mark(at, track, up) => r.data.mark(at, track, up),
+        .Toggle(at, condition) => r.data.toggle_condition(at, condition),
+        .Spotlight(at) => r.data.spotlight = if r.data.spotlight == .Some(at) { .None } else { .Some(at) },
+        .Defeat(at) => {
+            if at < r.data.combatants.len() { r.data.combatants[at].defeated = !r.data.combatants[at].defeated }
+        }
+        .ToggleEnded => r.data.ended = !r.data.ended,
+        .Start(_) | .Choose(_) | .Back | .Reload | .Retry | .Undo | .Delete | .ConfirmDelete | .CancelDelete => {}
+    }
+    if r.data == before { return }
+    if r.history.len() == MAX_UNDO { r.history = r.history.slice(1u64, r.history.len()) }
+    r.history.push(move before)
+    web.send_run(mut r, mut outbox)
+}
+
+pub fn request_runs(mut outbox: Vec<HostRequest>) {
+    outbox.push(HostRequest { method: "GET", path: "/api/runs", tag: "run list", body: "" })
+}
+
+pub fn update_run(mut r: RunState, move msg: RunMsg, mut outbox: Vec<HostRequest>) {
+    match move msg {
+        .Start(encounter) => {
+            if !web.busy(mut r) {
+                r.selected = ""
+                let body = std.json.encode(contract.NewRun { encounter_id: move encounter })
+                outbox.push(HostRequest { method: "POST", path: "/api/runs", tag: "run start", body: move body })
+                r.sending = true
+                r.status = "Starting…"
+            }
+        }
+        .Choose(id) => {
+            if !web.busy(mut r) { web.open_run(mut r, id) }
+        }
+        .Back => {
+            if !web.busy(mut r) {
+                r.selected = ""
+                r.status = ""
+            }
+        }
+        .Reload => {
+            if !r.sending {
+                // Reloading accepts the server's copy.
+                r.unsaved = false
+                r.status = "Loading…"
+                web.request_runs(mut outbox)
+            }
+        }
+        .Retry => {
+            if r.unsaved { web.send_run(mut r, mut outbox) }
+        }
+        .Undo => {
+            let last: Option<domain.RunData> = try r.history.pop()
+            if last is .Some(previous) {
+                r.data = previous.clone()
+                web.send_run(mut r, mut outbox)
+            }
+        }
+        .Delete => r.confirming = !r.sending,
+        .CancelDelete => r.confirming = false,
+        .ConfirmDelete => {
+            if !r.sending && r.confirming && !r.selected.is_empty() {
+                let path = "/api/runs/${r.selected}"
+                outbox.push(HostRequest { method: "DELETE", path: move path, tag: "run delete", body: "" })
+                r.sending = true
+                r.confirming = false
+            }
+        }
+        other => web.change_run(mut r, move other, mut outbox),
+    }
+}
+
+priv fn listed_runs(mut r: RunState, body: str) {
+    let .Ok(page) = try std.json.decode<contract.Page<domain.RunData>>(body) else {
+        r.status = "The server sent a reply this page does not understand."
+        return
+    }
+    r.runs = []
+    let found = false
+    for run in page.items {
+        r.runs.push(StoredRun { id: run.id.clone(), version: run.version, data: run.data.clone() })
+        if run.id == r.selected {
+            found = true
+            // Changes made here and not yet saved stay.
+            if !r.sending && !r.unsaved && run.version != r.version {
+                r.version = run.version
+                r.data = run.data.clone()
+                r.history = []
+            }
+        }
+    }
+    if !found && !r.sending && !r.unsaved { r.selected = "" }
+    r.status = ""
+}
+
+/// Applies a reply to a `list`, `start`, `save` or `delete` request of the run screen.
+pub fn respond_run(mut r: RunState, kind: str, response: HostResponse, mut outbox: Vec<HostRequest>) {
+    if kind != "list" { r.sending = false }
+    if response.status < 200u64 || response.status >= 300u64 {
+        if kind == "save" { r.unsaved = true }
+        r.status = web.failure_text(response)
+    } else if kind == "list" {
+        web.listed_runs(mut r, response.body)
+    } else if kind == "delete" {
+        r.selected = ""
+        r.unsaved = false
+        r.status = "Deleted."
+        web.request_runs(mut outbox)
+    } else {
+        let .Ok(run) = try std.json.decode<contract.Record<domain.RunData>>(response.body) else {
+            r.status = "The server sent a reply this page does not understand."
+            return
+        }
+        r.version = run.version
+        if kind == "start" {
+            r.runs.push(StoredRun { id: run.id.clone(), version: run.version, data: run.data.clone() })
+            web.open_run(mut r, run.id)
+        } else if r.unsaved {
+            web.send_run(mut r, mut outbox)
+        } else {
+            r.status = "Saved."
+        }
+        web.keep(mut r)
+    }
+}
+
+priv fn run_button(mut v: ui.View<Msg>, st: Styles, key: str, title: str, on: bool, move msg: RunMsg) {
+    v.button_styled(key, title, if on { st.primary } else { st.button }, .Run(move msg))
+}
+
+/// A counter with large buttons on both sides.
+priv fn counter(mut v: ui.View<Msg>, st: Styles, key: str, title: str, less: str, more: str, down: Msg, up: Msg) {
+    v.row(key, ui.Box { h: .Hug, gap: 8.0 }) { v =>
+        v.button_box("down", less, .Fill, .Fixed { pt: 44.0 }, st.button, down.clone())
+        v.text_box("value", title, .Fill, .Hug, st.text)
+        v.button_box("up", more, .Fill, .Fixed { pt: 44.0 }, st.button, up.clone())
+    }
+}
+
+priv fn draw_combatant(r: RunState, mut v: ui.View<Msg>, st: Styles, at: u64, width: f32) {
+    let c = r.data.combatants[at].clone()
+    let spotlit = r.data.spotlight == .Some(at)
+    let heading = c.name.clone()
+    if c.defeated { heading.push(" · defeated") }
+    if spotlit { heading.push(" · spotlight") }
+    web.paragraph(mut v, "name", heading, width, st.title)
+    let block: Option<domain.StatBlock> = .None
+    if c.block is .Some(i) { block = r.data.blocks.get_cloned(i) }
+    if block is .Some(b) {
+        let major: str = if b.major_threshold is .Some(n) { "$n" } else { "none" }
+        let severe: str = if b.severe_threshold is .Some(n) { "$n" } else { "none" }
+        web.paragraph(mut v, "defence", "Difficulty ${b.stat_difficulty} · Thresholds $major/$severe", width, st.muted)
+    } else {
+        web.paragraph(mut v, "defence", c.summary, width, st.muted)
+    }
+    web.counter(mut v, st, "hp", "HP ${c.hp_marked} of ${c.hp}", "Clear HP", "Mark HP",
+        .Run(.Mark(at, .Hp, false)), .Run(.Mark(at, .Hp, true)))
+    web.counter(mut v, st, "stress", "Stress ${c.stress_marked} of ${c.stress}", "Clear stress", "Mark stress",
+        .Run(.Mark(at, .Stress, false)), .Run(.Mark(at, .Stress, true)))
+    if c.block == .None {
+        web.counter(mut v, st, "armor", "Armor ${c.armor_marked} of ${c.armor}", "Clear armor", "Mark armor",
+            .Run(.Mark(at, .Armor, false)), .Run(.Mark(at, .Armor, true)))
+        web.counter(mut v, st, "hope", "Hope ${c.hope}", "Spend Hope", "Gain Hope",
+            .Run(.Mark(at, .Hope, false)), .Run(.Mark(at, .Hope, true)))
+    }
+    let options: Vec<Choice> = []
+    for condition in domain.conditions() {
+        options.push(Choice { label: condition.label(), active: c.conditions.contains(condition), msg: .Run(.Toggle(at, condition)) })
+    }
+    web.choices(mut v, st, "conditions", 3u64, options)
+    web.run_button(mut v, st, "spotlight", "Spotlight", spotlit, .Spotlight(at))
+    web.run_button(mut v, st, "defeat", if c.defeated { "Bring back" } else { "Defeated" }, c.defeated, .Defeat(at))
+    if !c.notes.is_empty() { web.paragraph(mut v, "notes", c.notes, width, st.text) }
+    // The attack and features of whoever has the spotlight, to keep the page short.
+    if spotlit && block is .Some(b) {
+        let attack = "${b.attack_name} (${b.attack_range.label()}): modifier ${b.attack_modifier}, ${b.damage} ${b.damage_type.label()}"
+        web.paragraph(mut v, "attack", attack, width, st.text)
+        for i in 0..b.experiences.len() {
+            let e = b.experiences[i].clone()
+            v.col_at("experience", i, ui.Box { h: .Hug }) { v =>
+                web.paragraph(mut v, "text", "Experience: ${e.name} ${e.bonus}", width, st.text)
+            }
+        }
+        for i in 0..b.features.len() {
+            let f = b.features[i].clone()
+            v.col_at("feature", i, ui.Box { h: .Hug, gap: 2.0 }) { v =>
+                let fear = if f.fear_cost == 0u64 { "" } else { " (${f.fear_cost} Fear)" }
+                web.paragraph(mut v, "title", "${f.name} - ${f.kind.label()}$fear", width, st.text)
+                web.paragraph(mut v, "text", f.text, width, st.muted)
+            }
+        }
+    }
+}
+
+pub fn draw_run(s: Model, mut v: ui.View<Msg>, st: Styles) {
+    let width = v.width() - 72.0
+    let r = s.run
+    v.col("run", ui.Box { style: st.panel, gap: 10.0, h: .Hug }) { v =>
+        if r.selected.is_empty() {
+            web.run_button(mut v, st, "reload", "Reload", false, .Reload)
+            if r.runs.is_empty() {
+                web.paragraph(mut v, "empty", "No runs yet. Save an encounter and choose “Run this encounter”.", width, st.muted)
+            }
+            for run in r.runs {
+                let state = if run.data.ended { "ended" } else { "in progress" }
+                web.run_button(mut v, st, run.id, "${run.data.name} · $state", false, .Choose(run.id.clone()))
+            }
+        } else {
+            web.run_button(mut v, st, "back", "All runs", false, .Back)
+            web.paragraph(mut v, "title", r.data.name, width, st.title)
+            web.counter(mut v, st, "fear", "Fear ${r.data.fear}", "Spend Fear", "Gain Fear", .Run(.Fear(false)), .Run(.Fear(true)))
+            if !r.history.is_empty() { web.run_button(mut v, st, "undo", "Undo", false, .Undo) }
+            if r.unsaved && !r.sending {
+                web.run_button(mut v, st, "retry", "Retry saving", true, .Retry)
+                web.run_button(mut v, st, "reload", "Drop my changes and reload", false, .Reload)
+            }
+            web.paragraph(mut v, "status", r.status, width, st.muted)
+            for i in 0..r.data.combatants.len() {
+                v.col_at("combatant", i, ui.Box { h: .Hug, gap: 6.0, style: st.panel }) { v =>
+                    web.draw_combatant(r, mut v, st, i, width - 24.0)
+                }
+            }
+            web.run_button(mut v, st, "end", if r.data.ended { "Reopen the run" } else { "End the run" }, false, .ToggleEnded)
+            if r.confirming {
+                web.run_button(mut v, st, "confirm-delete", "Delete for good", true, .ConfirmDelete)
+                web.run_button(mut v, st, "keep", "Keep it", false, .CancelDelete)
+            } else {
+                web.run_button(mut v, st, "delete", "Delete run", false, .Delete)
+            }
+        }
+        if r.selected.is_empty() { web.paragraph(mut v, "status", r.status, width, st.muted) }
+    }
+}

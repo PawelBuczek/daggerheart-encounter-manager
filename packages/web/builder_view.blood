@@ -197,6 +197,9 @@ priv fn draw_editor(s: Model, mut v: ui.View<Msg>, st: Styles, narrow: bool) {
         web.draw_budget(s, mut v, st, narrow, width - 24.0)
         web.draw_adversaries(s, mut v, st, width - 24.0)
         web.draw_loot(s, mut v, st)
+        if !s.builder.selected.is_empty() && !s.builder.dirty() {
+            v.button_styled("run", "Run this encounter", st.primary, .Run(.Start(s.builder.selected.clone())))
+        }
         v.row("actions", ui.Box { h: .Hug, gap: 8.0 }) { v =>
             v.button_styled("save", "Save", st.primary, web.send(.Save))
             if s.builder.dirty() { v.button_styled("discard", "Discard", st.button, web.send(.Discard)) }

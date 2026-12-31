@@ -59,6 +59,8 @@ pub fn draw(s: Model, mut v: ui.View<Msg>) {
         web.draw_tabs(s, mut v, st, narrow)
         if s.tab.section() is .Some(section) {
             web.draw_library(s, section, mut v, st, narrow)
+        } else if s.tab == .Run {
+            web.draw_run(s, mut v, st)
         } else if s.tab == .About {
             web.draw_about(s, mut v, st)
         } else {
@@ -69,9 +71,10 @@ pub fn draw(s: Model, mut v: ui.View<Msg>) {
 
 priv fn draw_tabs(s: Model, mut v: ui.View<Msg>, st: Styles, narrow: bool) {
     let tabs: Vec<Choice> = []
-    for tab in [Tab.Encounters, .Heroes, .Adversaries, .Items, .Npcs, .About] {
+    for tab in [Tab.Encounters, .Run, .Heroes, .Adversaries, .Items, .Npcs, .About] {
         let title = match tab {
             .Encounters => "Encounters",
+            .Run => "Run",
             .Heroes => "Party",
             .Adversaries => "Adversaries",
             .Items => "Items",
@@ -80,5 +83,5 @@ priv fn draw_tabs(s: Model, mut v: ui.View<Msg>, st: Styles, narrow: bool) {
         }
         tabs.push(Choice { label: title.clone(), active: s.tab == tab, msg: .Show(tab) })
     }
-    web.choices(mut v, st, "tabs", if narrow { 3u64 } else { 6u64 }, tabs)
+    web.choices(mut v, st, "tabs", if narrow { 3u64 } else { 7u64 }, tabs)
 }

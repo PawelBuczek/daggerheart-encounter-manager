@@ -1,0 +1,40 @@
+namespace web
+
+priv fn run_act(mut s: Model, move msg: RunMsg) { web.update(mut s, .Run(move msg)) }
+
+priv fn run_answer(mut s: Model, tag: str, status: u64, version: i64) {
+    let data = domain.RunData { name: "Ford", spotlight: .None }
+    let body = std.json.encode(contract.Record { id: "r1", data: move data, builtin: false, version })
+    web.respond(mut s, HostResponse { tag: tag.clone(), status, body: move body })
+}
+
+test "changes are saved one at a time, and a failed save keeps them" {
+    let s = Model {}
+    web.run_act(mut s, .Start("e1"))
+    web.run_answer(mut s, "run start", 201u64, 1)
+    web.run_act(mut s, .Fear(true))
+    web.run_act(mut s, .Fear(true))
+    assert s.outbox.len() == 2u64 && s.run.unsaved
+
+    web.run_answer(mut s, "run save", 200u64, 2)
+    let sent = std.json.decode<contract.Write<domain.RunData>>(s.outbox[2u64].body)?
+    assert sent.version == 2 && sent.data.fear == 2u64
+
+    web.run_answer(mut s, "run save", 0u64, 0)
+    web.run_act(mut s, .Back)
+    assert s.run.unsaved && s.run.selected == "r1" && s.run.data.fear == 2u64
+    web.run_act(mut s, .Retry)
+    assert s.outbox.len() == 4u64
+}
+
+test "undo saves the state from before" {
+    let s = Model {}
+    web.run_act(mut s, .Start("e1"))
+    web.run_answer(mut s, "run start", 201u64, 1)
+    web.run_act(mut s, .Fear(false))
+    assert s.outbox.len() == 1u64
+    web.run_act(mut s, .Fear(true))
+    web.run_answer(mut s, "run save", 200u64, 2)
+    web.run_act(mut s, .Undo)
+    assert s.run.data.fear == 0u64 && std.json.decode<contract.Write<domain.RunData>>(s.outbox[2u64].body)?.data.fear == 0u64
+}

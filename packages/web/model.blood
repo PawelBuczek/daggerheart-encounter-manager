@@ -22,6 +22,7 @@ pub struct HostResponse {
 @derive(Copy, Eq, Show)
 pub enum Tab {
     Encounters
+    Run
     Heroes
     Adversaries
     Items
@@ -35,7 +36,7 @@ pub fn Tab.section(t: Tab) -> Option<Section> {
         .Items => .Some(.Items),
         .Npcs => .Some(.Npcs),
         .Heroes => .Some(.Heroes),
-        .Encounters | .About => .None,
+        .Encounters | .Run | .About => .None,
     }
 }
 
@@ -44,6 +45,7 @@ pub enum Msg {
     /// Goes to the section of the tab, or on the encounter tab to the open stat form.
     Library(LibraryMsg)
     Encounter(EncounterMsg)
+    Run(RunMsg)
 }
 
 /// An item an NPC or an adversary can carry, or that can be loot.
@@ -61,6 +63,7 @@ pub struct Model {
     pub item_names: Vec<ItemName> = []
     pub srd_loaded: bool = false
     pub builder: Builder = Builder {}
+    pub run: RunState = RunState {}
     pub outbox: Vec<HostRequest> = []
 }
 
@@ -93,6 +96,10 @@ pub fn update(mut s: Model, move msg: Msg) {
             let party = web.party_of(s.shelves[Section.Heroes.index()])
             web.update_builder(mut s.builder, move change, party, mut s.outbox)
         }
+        .Run(change) => {
+            if change is .Start(_) { s.tab = .Run }
+            web.update_run(mut s.run, move change, mut s.outbox)
+        }
     }
 }
 
@@ -116,6 +123,8 @@ priv fn switch_tab(mut s: Model, tab: Tab) {
         web.open_shelf(mut s.shelves[section.index()], mut s.outbox)
         // NPCs name the items they carry.
         if section == .Npcs { web.request(mut s, "GET", "/api/library/items", "picker", "") }
+    } else if tab == .Run {
+        web.request_runs(mut s.outbox)
     } else if tab == .About {
         web.request(mut s, "GET", "/api/about", "about", "")
     } else {
@@ -154,6 +163,9 @@ pub fn respond(mut s: Model, response: HostResponse) {
         if web.succeeded(response) { web.read_about(mut s, response.body) }
     } else if response.tag == "found" {
         web.found_adversaries(mut s.builder, response, mut s.outbox)
+    } else if response.tag.starts_with("run ") {
+        let parts = response.tag.split(" ")
+        if parts.len() == 2u64 { web.respond_run(mut s.run, parts[1u64], response, mut s.outbox) }
     } else if response.tag.starts_with("encounter ") {
         let parts = response.tag.split(" ")
         if parts.len() == 2u64 { web.respond_builder(mut s.builder, parts[1u64], response) }
