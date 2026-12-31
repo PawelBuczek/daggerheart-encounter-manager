@@ -1,0 +1,123 @@
+/// Player characters. The sheet records what the player wrote down; class features and
+/// domain cards are free text, without rules automation.
+namespace domain
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum Trait {
+    Agility
+    Strength
+    Finesse
+    Instinct
+    Presence
+    Knowledge
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct Traits {
+    pub agility: i64,
+    pub strength: i64,
+    pub finesse: i64,
+    pub instinct: i64,
+    pub presence: i64,
+    pub knowledge: i64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Weapon {
+    pub name: str,
+    /// The trait rolled to attack with it.
+    pub attack_trait: Trait,
+    pub attack_range: AttackRange,
+    /// Dice such as `d8+3`; the count is left out when proficiency decides it.
+    pub damage: str,
+    pub damage_type: DamageType,
+    pub feature: str,
+}
+
+/// `hp` and `stress` are the number of slots; what is marked belongs to a live run.
+@derive(std.Json, Eq, Show)
+pub struct HeroData {
+    pub name: str,
+    pub class_name: str,
+    pub subclass: str,
+    pub ancestry: str,
+    pub community: str,
+    pub level: u64,
+    pub traits: Traits,
+    pub proficiency: u64,
+    pub evasion: u64,
+    pub hp: u64,
+    pub stress: u64,
+    pub hope: u64,
+    pub armor: u64,
+    pub major_threshold: u64,
+    pub severe_threshold: u64,
+    pub experiences: Vec<Experience>,
+    pub class_features: str,
+    pub domain_cards: str,
+    pub weapons: Vec<Weapon>,
+    pub inventory: str,
+    pub gold: str,
+    pub conditions: str,
+    pub notes: str,
+}
+
+pub fn traits() -> Vec<Trait> { [.Agility, .Strength, .Finesse, .Instinct, .Presence, .Knowledge] }
+
+pub fn Trait.label(t: Trait) -> str {
+    match t {
+        .Agility => "Agility",
+        .Strength => "Strength",
+        .Finesse => "Finesse",
+        .Instinct => "Instinct",
+        .Presence => "Presence",
+        .Knowledge => "Knowledge",
+    }
+}
+
+priv fn is_weapon_damage(s: str) -> bool {
+    if s.starts_with("d") { domain.is_damage("1$s") } else { domain.is_damage(s) }
+}
+
+priv fn check_range(label: str, value: u64, min: u64, max: u64) -> Option<str> {
+    if value < min || value > max { .Some("$label must be from $min to $max.") } else { .None }
+}
+
+pub fn check_hero(h: HeroData) -> Option<str> {
+    if domain.check_text("Name", h.name, MAX_NAME_CHARS, true) is .Some(problem) { return .Some(problem.clone()) }
+    if domain.check_text("Class", h.class_name, MAX_NAME_CHARS, false) is .Some(problem) { return .Some(problem.clone()) }
+    if domain.check_text("Subclass", h.subclass, MAX_NAME_CHARS, false) is .Some(problem) { return .Some(problem.clone()) }
+    if domain.check_text("Ancestry", h.ancestry, MAX_NAME_CHARS, false) is .Some(problem) { return .Some(problem.clone()) }
+    if domain.check_text("Community", h.community, MAX_NAME_CHARS, false) is .Some(problem) { return .Some(problem.clone()) }
+    if domain.check_text("Class features", h.class_features, MAX_NOTES_CHARS, false) is .Some(problem) { return .Some(problem.clone()) }
+    if domain.check_text("Domain cards", h.domain_cards, MAX_NOTES_CHARS, false) is .Some(problem) { return .Some(problem.clone()) }
+    if domain.check_text("Inventory", h.inventory, MAX_NOTES_CHARS, false) is .Some(problem) { return .Some(problem.clone()) }
+    if domain.check_text("Gold", h.gold, MAX_NAME_CHARS, false) is .Some(problem) { return .Some(problem.clone()) }
+    if domain.check_text("Conditions", h.conditions, MAX_NOTES_CHARS, false) is .Some(problem) { return .Some(problem.clone()) }
+    if domain.check_text("Notes", h.notes, MAX_NOTES_CHARS, false) is .Some(problem) { return .Some(problem.clone()) }
+    if domain.check_range("Level", h.level, 1u64, 10u64) is .Some(problem) { return .Some(problem.clone()) }
+    if domain.check_range("Proficiency", h.proficiency, 1u64, 12u64) is .Some(problem) { return .Some(problem.clone()) }
+    if domain.check_range("Evasion", h.evasion, 0u64, 99u64) is .Some(problem) { return .Some(problem.clone()) }
+    if domain.check_range("HP", h.hp, 1u64, 99u64) is .Some(problem) { return .Some(problem.clone()) }
+    if domain.check_range("Stress", h.stress, 0u64, 99u64) is .Some(problem) { return .Some(problem.clone()) }
+    if domain.check_range("Hope", h.hope, 0u64, 12u64) is .Some(problem) { return .Some(problem.clone()) }
+    if domain.check_range("Armor", h.armor, 0u64, 99u64) is .Some(problem) { return .Some(problem.clone()) }
+    if h.major_threshold > 999u64 || h.severe_threshold > 999u64 { return .Some("Thresholds must be at most 999.") }
+    if h.severe_threshold < h.major_threshold { return .Some("The severe threshold cannot be lower than the major one.") }
+    let t = h.traits
+    for value in [t.agility, t.strength, t.finesse, t.instinct, t.presence, t.knowledge] {
+        if value < -9 || value > 20 { return .Some("Traits must be from -9 to 20.") }
+    }
+    if h.experiences.len() > 10u64 { return .Some("At most 10 experiences.") }
+    for e in h.experiences {
+        if domain.check_text("Experience name", e.name, MAX_NAME_CHARS, true) is .Some(problem) { return .Some(problem.clone()) }
+        if e.bonus < -20 || e.bonus > 20 { return .Some("Experience bonus must be from -20 to 20.") }
+    }
+    if h.weapons.len() > 10u64 { return .Some("At most 10 weapons.") }
+    for w in h.weapons {
+        if domain.check_text("Weapon name", w.name, MAX_NAME_CHARS, true) is .Some(problem) { return .Some(problem.clone()) }
+        if domain.check_text("Weapon feature", w.feature, MAX_NOTES_CHARS, false) is .Some(problem) { return .Some(problem.clone()) }
+        if !domain.is_weapon_damage(w.damage) { return .Some("Weapon damage must look like d8+3, 2d6 or 3.") }
+    }
+    .None
+}

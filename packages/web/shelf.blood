@@ -1,4 +1,4 @@
-/// The state of one library section: its search, its results and its editor.
+/// The state of one library section or of the party: its search, its results and its editor.
 namespace web
 
 pub enum LibraryMsg {
@@ -28,6 +28,14 @@ pub enum LibraryMsg {
     SetFeatureText(u64, str)
     AddItem(str)
     RemoveItem(str)
+    AddWeapon
+    RemoveWeapon(u64)
+    SetWeaponName(u64, str)
+    SetWeaponTrait(u64, domain.Trait)
+    SetWeaponRange(u64, domain.AttackRange)
+    SetWeaponDamage(u64, str)
+    SetWeaponDamageType(u64, domain.DamageType)
+    SetWeaponFeature(u64, str)
     Save
     Discard
     Duplicate
@@ -68,10 +76,14 @@ priv fn request_entries(mut s: Shelf, mut outbox: Vec<HostRequest>) {
         s.stale = true
         return
     }
-    let path = "/api/library/${s.section.path()}?tier=${s.tier}&q="
-    std.url.encode_component(mut path, s.query)
-    path.push("&category=")
-    std.url.encode_component(mut path, s.category)
+    let path = s.section.url()
+    // The party is small enough to list whole.
+    if s.section != .Heroes {
+        path.push("?tier=${s.tier}&q=")
+        std.url.encode_component(mut path, s.query)
+        path.push("&category=")
+        std.url.encode_component(mut path, s.category)
+    }
     outbox.push(HostRequest { method: "GET", path: move path, tag: "library list ${s.section.path()}", body: "" })
     s.loading = true
 }
@@ -117,7 +129,7 @@ priv fn save_entry(mut s: Shelf, mut outbox: Vec<HostRequest>) {
         }
     }
     let method = if s.selected.is_empty() { "POST" } else { "PUT" }
-    let path = "/api/library/${s.section.path()}"
+    let path = s.section.url()
     if !s.selected.is_empty() {
         path.push("/")
         path.push(s.selected)
@@ -130,7 +142,7 @@ priv fn save_entry(mut s: Shelf, mut outbox: Vec<HostRequest>) {
 
 priv fn delete_selected(mut s: Shelf, mut outbox: Vec<HostRequest>) {
     if s.saving || s.builtin || s.selected.is_empty() || !s.confirming { return }
-    let path = "/api/library/${s.section.path()}/${s.selected}"
+    let path = "${s.section.url()}/${s.selected}"
     outbox.push(HostRequest { method: "DELETE", path: move path, tag: "library delete ${s.section.path()}", body: "" })
     s.saving = true
     s.confirming = false
@@ -147,19 +159,45 @@ priv fn edit(mut s: Shelf, move msg: LibraryMsg) {
         .SetDamageType(kind) => s.form.stats.damage_type = kind,
         .SetItemKind(kind) => s.form.item_kind = kind,
         .ToggleStats => s.form.has_stats = !s.form.has_stats,
-        .AddExperience => s.form.stats.experiences.push(ExperienceForm {}),
+        .AddExperience => s.form.experiences.push(ExperienceForm {}),
         .RemoveExperience(at) => {
             let kept: Vec<ExperienceForm> = []
-            for i in 0..s.form.stats.experiences.len() {
-                if i != at { kept.push(s.form.stats.experiences[i].clone()) }
+            for i in 0..s.form.experiences.len() {
+                if i != at { kept.push(s.form.experiences[i].clone()) }
             }
-            s.form.stats.experiences = move kept
+            s.form.experiences = move kept
         }
         .SetExperienceName(at, text) => {
-            if at < s.form.stats.experiences.len() { s.form.stats.experiences[at].name = move text }
+            if at < s.form.experiences.len() { s.form.experiences[at].name = move text }
         }
         .SetExperienceBonus(at, text) => {
-            if at < s.form.stats.experiences.len() { s.form.stats.experiences[at].bonus = move text }
+            if at < s.form.experiences.len() { s.form.experiences[at].bonus = move text }
+        }
+        .AddWeapon => s.form.hero.weapons.push(WeaponForm {}),
+        .RemoveWeapon(at) => {
+            let kept: Vec<WeaponForm> = []
+            for i in 0..s.form.hero.weapons.len() {
+                if i != at { kept.push(s.form.hero.weapons[i].clone()) }
+            }
+            s.form.hero.weapons = move kept
+        }
+        .SetWeaponName(at, text) => {
+            if at < s.form.hero.weapons.len() { s.form.hero.weapons[at].name = move text }
+        }
+        .SetWeaponTrait(at, chosen) => {
+            if at < s.form.hero.weapons.len() { s.form.hero.weapons[at].attack_trait = chosen }
+        }
+        .SetWeaponRange(at, range) => {
+            if at < s.form.hero.weapons.len() { s.form.hero.weapons[at].attack_range = range }
+        }
+        .SetWeaponDamage(at, text) => {
+            if at < s.form.hero.weapons.len() { s.form.hero.weapons[at].damage = move text }
+        }
+        .SetWeaponDamageType(at, kind) => {
+            if at < s.form.hero.weapons.len() { s.form.hero.weapons[at].damage_type = kind }
+        }
+        .SetWeaponFeature(at, text) => {
+            if at < s.form.hero.weapons.len() { s.form.hero.weapons[at].feature = move text }
         }
         .AddFeature => s.form.stats.features.push(FeatureForm {}),
         .RemoveFeature(at) => {

@@ -27,6 +27,26 @@ test "a library write is trimmed, validated and given search columns" {
     assert wrong.status == 400
 }
 
+test "a hero write is trimmed and validated" {
+    let body = "{\"data\":{\"name\":\" Ilsa \",\"class_name\":\"\",\"subclass\":\"\",\"ancestry\":\"\",\"community\":\"\",\"level\":1,\"traits\":{\"agility\":0,\"strength\":0,\"finesse\":0,\"instinct\":0,\"presence\":0,\"knowledge\":0},\"proficiency\":1,\"evasion\":10,\"hp\":6,\"stress\":6,\"hope\":2,\"armor\":0,\"major_threshold\":1,\"severe_threshold\":2,\"experiences\":[],\"class_features\":\"\",\"domain_cards\":\"\",\"weapons\":[],\"inventory\":\"\",\"gold\":\"\",\"conditions\":\"\",\"notes\":\"\"},\"version\":0}"
+    let .Ok(draft) = server.draft_hero(body) else {
+        assert false
+        return
+    }
+    assert draft.name == "Ilsa" && draft.data.contains("\"name\":\"Ilsa\"")
+
+    let .Err(invalid) = server.draft_hero(body.replace("\"level\":1", "\"level\":0")) else {
+        assert false
+        return
+    }
+    assert invalid.status == 422
+    let .Err(wrong) = server.draft_hero("{}") else {
+        assert false
+        return
+    }
+    assert wrong.status == 400
+}
+
 test "the session cookie is hidden from scripts and other sites" {
     let response = server.with_session_cookie(http.Response.status(204), "abc", true)
     let cookie = response.header("Set-Cookie") ?? ""

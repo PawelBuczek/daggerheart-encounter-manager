@@ -78,6 +78,23 @@ try {
     Check 'an NPC can carry an item' ($npc.Status -eq 201 -and $npc.Text -like "*$itemId*")
     Check 'a deleted item leaves the NPC' ((Request DELETE "/api/library/items/$itemId" $alice).Status -eq 204 -and (Request GET '/api/library/npcs' $alice).Text -notlike "*$itemId*")
     Check 'the adversary can be deleted' ((Request DELETE "/api/library/adversaries/$toadId" $alice).Status -eq 204)
+    # Party
+    $hero = '{"data":{"name":"Smoke Ilsa","class_name":"Ranger","subclass":"","ancestry":"","community":"","level":2,"traits":{"agility":2,"strength":-1,"finesse":1,"instinct":1,"presence":0,"knowledge":0},"proficiency":2,"evasion":12,"hp":6,"stress":6,"hope":2,"armor":3,"major_threshold":7,"severe_threshold":14,"experiences":[{"name":"Sailor","bonus":2}],"class_features":"","domain_cards":"","weapons":[{"name":"Bow","attack_trait":"Agility","attack_range":"Far","damage":"d8+3","damage_type":"Physical","feature":""}],"inventory":"","gold":"","conditions":"","notes":""},"version":0}'
+    $joined = Request POST '/api/heroes' $alice $hero
+    Check 'a hero can be created' ($joined.Status -eq 201 -and $joined.Text -like '*Smoke Ilsa*')
+    $heroId = ($joined.Text | ConvertFrom-Json).id
+    $party = Request GET '/api/heroes' $alice
+    Check 'and is in the party' ($party.Text -like "*$heroId*" -and ($party.Text | ConvertFrom-Json).items[0].data.weapons[0].damage -eq 'd8+3')
+    Check 'another guest has a party of their own' ((Request GET '/api/heroes' $bob).Text -notlike "*$heroId*")
+    $edit = $hero -replace '"version":0', '"version":1' -replace '"level":2', '"level":3'
+    Check 'another guest cannot change the hero' ((Request PUT "/api/heroes/$heroId" $bob $edit).Status -eq 404)
+    Check 'or delete it' ((Request DELETE "/api/heroes/$heroId" $bob).Status -eq 404)
+    Check 'a hero can be edited' ((Request PUT "/api/heroes/$heroId" $alice $edit).Text -like '*"version": 2*')
+    Check 'a stale hero update is refused' ((Request PUT "/api/heroes/$heroId" $alice $edit).Status -eq 409)
+    Check 'an invalid hero is refused' ((Request POST '/api/heroes' $alice ($hero -replace '"level":2', '"level":11')).Status -eq 422)
+    Check 'a hero write without the CSRF header is refused' ((Request DELETE "/api/heroes/$heroId" $alice -NoCsrf).Status -eq 403)
+    Check 'a hero can be deleted' ((Request DELETE "/api/heroes/$heroId" $alice).Status -eq 204 -and (Request GET '/api/heroes' $alice).Text -notlike "*$heroId*")
+
     Check 'the about page data is served' ((Request GET '/api/about').Text -like '*srd_loaded*')
 } finally {
     Remove-Item -Recurse -Force $dir

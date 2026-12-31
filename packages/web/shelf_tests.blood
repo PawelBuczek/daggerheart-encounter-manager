@@ -99,6 +99,32 @@ test "deleting needs a confirmation" {
     assert !s.shelves[1u64].open
 }
 
+test "a hero is saved to the party and reads back the same" {
+    let s = Model {}
+    web.update(mut s, .Show(.Heroes))
+    assert s.outbox[0u64].path == "/api/heroes"
+    web.change(mut s, .New)
+    web.change(mut s, .Set(.Name, "Ilsa"))
+    web.change(mut s, .Set(.Agility, "+2"))
+    web.change(mut s, .Set(.Strength, "-1"))
+    web.change(mut s, .AddExperience)
+    web.change(mut s, .SetExperienceName(0u64, "Sailor"))
+    web.change(mut s, .AddWeapon)
+    web.change(mut s, .SetWeaponName(0u64, "Bow"))
+    web.change(mut s, .Save)
+    assert s.outbox[1u64].method == "POST" && s.outbox[1u64].path == "/api/heroes"
+    let sent = std.json.decode<contract.Write<domain.HeroData>>(s.outbox[1u64].body)?.data
+    assert sent.traits.agility == 2 && sent.traits.strength == -1
+    assert sent.weapons[0u64].damage == "d8" && sent.experiences[0u64].name == "Sailor"
+
+    let record = std.json.encode(contract.Record { id: "h1", data: move sent, builtin: false, version: 1 })
+    web.reply_to(mut s, "library save heroes", 201u64, record)
+    assert !s.shelves[3u64].dirty() && s.shelves[3u64].entries[0u64].summary == "Level 1"
+    web.change(mut s, .Delete)
+    web.change(mut s, .ConfirmDelete)
+    assert s.outbox[2u64].path == "/api/heroes/h1"
+}
+
 test "a stat block form is validated before it is sent" {
     let s = Model {}
     web.update(mut s, .Show(.Adversaries))

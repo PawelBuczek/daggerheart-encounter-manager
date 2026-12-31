@@ -1,7 +1,7 @@
 namespace server
 
 /// Highest migration this binary needs before it reports ready.
-pub const SCHEMA_VERSION: i64 = 2
+pub const SCHEMA_VERSION: i64 = 3
 
 const HEALTH: u32 = 1u32
 const READY: u32 = 2u32
@@ -13,6 +13,10 @@ const LIBRARY_LIST: u32 = 7u32
 const LIBRARY_CREATE: u32 = 8u32
 const LIBRARY_UPDATE: u32 = 9u32
 const LIBRARY_DELETE: u32 = 10u32
+const HEROES_LIST: u32 = 11u32
+const HEROES_CREATE: u32 = 12u32
+const HEROES_UPDATE: u32 = 13u32
+const HEROES_DELETE: u32 = 14u32
 
 pub layer Api(secure_cookies: bool): http.App needs { sql.Db, std.sys.Random, std.sys.Stdio } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -26,6 +30,10 @@ pub layer Api(secure_cookies: bool): http.App needs { sql.Db, std.sys.Random, st
         b.add(.Post, "/api/library/{section}", LIBRARY_CREATE)?
         b.add(.Put, "/api/library/{section}/{id}", LIBRARY_UPDATE)?
         b.add(.Delete, "/api/library/{section}/{id}", LIBRARY_DELETE)?
+        b.add(.Get, "/api/heroes", HEROES_LIST)?
+        b.add(.Post, "/api/heroes", HEROES_CREATE)?
+        b.add(.Put, "/api/heroes/{id}", HEROES_UPDATE)?
+        b.add(.Delete, "/api/heroes/{id}", HEROES_DELETE)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -39,11 +47,14 @@ priv fn route(req: http.Request, secure: bool) -> http.Response needs { sql.Db, 
     if id == HEALTH { return http.Response.text(200, "ok") }
     let writes = id == ENCOUNTERS_CREATE || id == ENCOUNTERS_UPDATE
         || id == LIBRARY_CREATE || id == LIBRARY_UPDATE || id == LIBRARY_DELETE
+        || id == HEROES_CREATE || id == HEROES_UPDATE || id == HEROES_DELETE
     if writes && !server.csrf_ok(req) {
         return server.error(403, "The request did not come from this application.")
     }
     try {
-        if id >= LIBRARY_LIST {
+        if id >= HEROES_LIST {
+            server.hero_route(req, secure)?
+        } else if id >= LIBRARY_LIST {
             server.library_route(req, secure)?
         } else if id == ABOUT {
             server.about()?
@@ -85,6 +96,18 @@ priv fn library_route(req: http.Request, secure: bool) -> http.Response needs { 
         server.update_entry(req, section, id, secure)?
     } else {
         server.delete_entry(req, section, id, secure)?
+    }
+}
+
+priv fn hero_route(req: http.Request, secure: bool) -> http.Response needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    if req.route_id == HEROES_LIST { return server.list_heroes(req, secure)? }
+    if req.route_id == HEROES_CREATE { return server.create_hero(req, secure)? }
+    let id: str = (req.param(0u64) ?? "").clone()
+    if !domain.is_uuid(id) { return server.error(404, "No such hero.") }
+    if req.route_id == HEROES_UPDATE {
+        server.update_hero(req, id, secure)?
+    } else {
+        server.delete_hero(req, id, secure)?
     }
 }
 

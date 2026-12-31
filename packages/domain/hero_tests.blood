@@ -1,0 +1,40 @@
+namespace domain
+
+priv fn hero() -> HeroData {
+    HeroData {
+        name: "Ilsa", class_name: "", subclass: "", ancestry: "", community: "", level: 1u64,
+        traits: Traits { agility: 2, strength: -1, finesse: 1, instinct: 1, presence: 0, knowledge: 0 },
+        proficiency: 1u64, evasion: 10u64, hp: 6u64, stress: 6u64, hope: 2u64, armor: 0u64,
+        major_threshold: 1u64, severe_threshold: 2u64, experiences: [], class_features: "", domain_cards: "",
+        weapons: [], inventory: "", gold: "", conditions: "", notes: "",
+    }
+}
+
+priv fn armed(damage: str) -> HeroData {
+    let h = domain.hero()
+    h.weapons.push(Weapon {
+        name: "Bow", attack_trait: .Agility, attack_range: .Far, damage: damage.clone(),
+        damage_type: .Physical, feature: "",
+    })
+    h
+}
+
+test "weapon damage may leave the dice count to proficiency" {
+    assert domain.check_hero(domain.armed("d8+3")) == .None
+    assert domain.check_hero(domain.armed("2d6")) == .None
+    assert domain.check_hero(domain.armed("d")).is_some()
+    assert domain.check_hero(domain.armed("bow")).is_some()
+}
+
+test "a sheet outside the limits is refused" {
+    assert domain.check_hero(domain.hero()) == .None
+    let high = domain.hero()
+    high.level = 11u64
+    assert domain.check_hero(high).is_some()
+    let thresholds = domain.hero()
+    thresholds.major_threshold = 9u64
+    assert domain.check_hero(thresholds).is_some()
+    let weak = domain.hero()
+    weak.traits.knowledge = -10
+    assert domain.check_hero(weak).is_some()
+}

@@ -1,0 +1,106 @@
+/// Hero endpoints. Heroes are private: every query is limited to the session's user.
+/// Replies are `contract.Record<domain.HeroData>`, listed as a `contract.Page`.
+namespace server
+
+const MAX_HEROES_PER_USER: i64 = 50
+
+@derive(sql.Row)
+priv struct HeroRow {
+    id: str,
+    body: str,
+}
+
+pub fn draft_hero(body: str) -> Result<Draft, Rejection> {
+    let input = try { std.json.decode<contract.Write<domain.HeroData>>(body)? } catch {
+        std.json.Bad => return .Err(Rejection { status: 400u16, message: "The request is not a hero." }),
+    }
+    let data = input.data.clone()
+    data.name = data.name.trim().clone()
+    if domain.check_hero(data) is .Some(problem) { return .Err(Rejection { status: 422u16, message: problem.clone() }) }
+    .Ok(Draft { name: data.name.clone(), category: "", tier: 0, data: std.json.encode(data), version: input.version })
+}
+
+priv fn hero_response(status: u16, id: str) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let found = sql"""
+        SELECT jsonb_build_object('id', id, 'version', version, 'builtin', false, 'data', data)::text
+        FROM hero WHERE id = (${id}::text)::uuid
+    """.scalar_opt<str>()?
+    match found {
+        .Some(body) => http.Response.text(status, body.clone()).with_content_type("application/json"),
+        .None => server.error(404, "No such hero."),
+    }
+}
+
+/// The party, ordered by name.
+pub fn list_heroes(req: http.Request, secure: bool) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let out = "{\"items\":["
+    let session = server.find_session(req)?
+    if session is .Some(found) {
+        let rows = sql"""
+            SELECT id::text AS id, jsonb_build_object('id', id, 'version', version, 'builtin', false, 'data', data)::text AS body
+            FROM hero WHERE owner_id = (${found.user_id}::text)::uuid ORDER BY lower(name), id
+        """.query_as<HeroRow>()?
+        for i in 0..rows.len() {
+            if i > 0u64 { out.push(",") }
+            out.push(rows[i].body)
+        }
+    }
+    out.push("],\"more\":false}")
+    let response = http.Response.text(200, move out).with_content_type("application/json")
+    match move session {
+        .Some(found) => server.with_session_cookie(move response, found.token, secure),
+        .None => response,
+    }
+}
+
+/// The first write of a visitor creates the guest.
+pub fn create_hero(req: http.Request, secure: bool) -> http.Response needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let .Some(text) = server.body_text(req) else { return server.error(400, "The request is not valid UTF-8.") }
+    let draft = match server.draft_hero(text) {
+        .Ok(found) => found,
+        .Err(no) => return server.error(no.status, no.message),
+    }
+    let session: server.Session = match move server.find_session(req)? {
+        .Some(found) => move found,
+        .None => {
+            let .Some(created) = server.create_guest()? else { return server.error(429, "Too many new visitors. Try again in a minute.") }
+            move created
+        }
+    }
+    let owned = sql"SELECT count(*) FROM hero WHERE owner_id = (${session.user_id}::text)::uuid".scalar<i64>()?
+    if owned >= MAX_HEROES_PER_USER { return server.error(403, "You have reached the limit of 50 heroes.") }
+    let row = sql"""
+        INSERT INTO hero(owner_id, name, data)
+        VALUES ((${session.user_id}::text)::uuid, ${draft.name}, (${draft.data}::text)::jsonb)
+        RETURNING id::text AS id, '' AS body
+    """.returning_one<HeroRow>()?
+    server.with_session_cookie(server.hero_response(201, row.id)?, session.token, secure)
+}
+
+pub fn update_hero(req: http.Request, id: str, secure: bool) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let .Some(text) = server.body_text(req) else { return server.error(400, "The request is not valid UTF-8.") }
+    let draft = match server.draft_hero(text) {
+        .Ok(found) => found,
+        .Err(no) => return server.error(no.status, no.message),
+    }
+    let .Some(session) = server.find_session(req)? else { return server.error(401, "Your guest session has ended.") }
+    let updated = sql"""
+        UPDATE hero SET name = ${draft.name}, data = (${draft.data}::text)::jsonb, version = version + 1, updated_at = now()
+        WHERE id = (${id}::text)::uuid AND owner_id = (${session.user_id}::text)::uuid AND version = ${draft.version}
+        RETURNING id::text AS id, '' AS body
+    """.returning_opt<HeroRow>()?
+    match move updated {
+        .Some(row) => server.with_session_cookie(server.hero_response(200, row.id)?, session.token, secure),
+        .None => {
+            let own = sql"SELECT count(*) FROM hero WHERE id = (${id}::text)::uuid AND owner_id = (${session.user_id}::text)::uuid".scalar<i64>()?
+            if own == 1 { server.error(409, "This hero was changed elsewhere.") } else { server.error(404, "No such hero.") }
+        }
+    }
+}
+
+pub fn delete_hero(req: http.Request, id: str, secure: bool) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let .Some(session) = server.find_session(req)? else { return server.error(401, "Your guest session has ended.") }
+    let deleted = sql"DELETE FROM hero WHERE id = (${id}::text)::uuid AND owner_id = (${session.user_id}::text)::uuid".exec()?
+    if deleted == 0 { return server.error(404, "No such hero.") }
+    server.with_session_cookie(http.Response.status(204), session.token, secure)
+}

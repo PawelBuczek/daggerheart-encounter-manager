@@ -42,6 +42,16 @@ Done on 31 December 2026. A guest creates an adversary, item or NPC and finds it
 - `ui.web` draws each text node on one line and `v.grid` collapsed to nothing, so the web package wraps text itself and lays out buttons in rows.
 - Not tried: a real tablet, iOS Safari, Firefox, a screen reader.
 
+## Phase 3 notes
+
+Done on 31 December 2026. A guest enters heroes, edits them and finds them again after a reload. The guest's heroes are their party; there are no separate named parties.
+
+- Class features, domain cards, inventory, gold and conditions are free text, without rules automation. Inventory does not link to library items.
+- The sheet holds the number of HP and stress slots. Marking them belongs to the live run (phase 5).
+- Portraits come with uploads in phase 8.
+- Once live runs use heroes (phase 5), deleting one in use must hide it instead.
+- Text fields are still single-line.
+
 ## Testing
 
 - `domain`: unit and property tests, especially the challenge calculation and override merging.

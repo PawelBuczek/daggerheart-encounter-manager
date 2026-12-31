@@ -104,9 +104,10 @@ pub fn draw(s: Model, mut v: ui.View<Msg>) {
 
 priv fn draw_tabs(s: Model, mut v: ui.View<Msg>, st: Styles, narrow: bool) {
     let tabs: Vec<Choice> = []
-    for tab in [Tab.Encounters, .Adversaries, .Items, .Npcs, .About] {
+    for tab in [Tab.Encounters, .Heroes, .Adversaries, .Items, .Npcs, .About] {
         let title = match tab {
             .Encounters => "Encounters",
+            .Heroes => "Party",
             .Adversaries => "Adversaries",
             .Items => "Items",
             .Npcs => "NPCs",
@@ -114,5 +115,5 @@ priv fn draw_tabs(s: Model, mut v: ui.View<Msg>, st: Styles, narrow: bool) {
         }
         tabs.push(Choice { label: title.clone(), active: s.tab == tab, msg: .Show(tab) })
     }
-    web.choices(mut v, st, "tabs", if narrow { 3u64 } else { 5u64 }, tabs)
+    web.choices(mut v, st, "tabs", if narrow { 3u64 } else { 6u64 }, tabs)
 }

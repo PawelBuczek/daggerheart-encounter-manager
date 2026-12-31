@@ -58,6 +58,8 @@ An encounter can appear on several campaign maps, which is why `CampaignNode` is
 
 Name, portrait, class, subclass, ancestry, community, level, six traits, proficiency, evasion, HP, stress, Hope, armor, damage thresholds, experiences, domain cards, weapons, inventory, gold, conditions and notes. Domain cards and class features are free text at first, without rules automation.
 
+Heroes have their own `hero` table and are private to their owner. A user's heroes are their party.
+
 ## Difficulty
 
 Daggerheart already uses "Difficulty" for an adversary's target number, so the code names them apart: `stat_difficulty` on a stat block and `challenge` on an encounter.

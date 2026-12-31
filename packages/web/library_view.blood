@@ -1,4 +1,4 @@
-/// The adversary, item and NPC screens.
+/// The adversary, item, NPC and party screens.
 namespace web
 
 priv struct Choice {
@@ -54,10 +54,10 @@ priv fn draw_tiers(shelf: Shelf, mut v: ui.View<Msg>, st: Styles) {
 priv fn draw_experiences(shelf: Shelf, mut v: ui.View<Msg>, st: Styles) {
     let spec = ui.FieldSpec { h: .Fixed { pt: 40.0 }, style: st.field }
     web.label(mut v, st, "experiences-label", "Experiences: name and bonus")
-    for i in 0..shelf.form.stats.experiences.len() {
+    for i in 0..shelf.form.experiences.len() {
         v.col_at("experience", i, ui.Box { h: .Hug, gap: 6.0 }) { v =>
-            v.field("name", "Experience name", shelf.form.stats.experiences[i].name, spec, |move text| .Library(.SetExperienceName(i, move text)))
-            v.field("bonus", "Experience bonus", shelf.form.stats.experiences[i].bonus, spec, |move text| .Library(.SetExperienceBonus(i, move text)))
+            v.field("name", "Experience name", shelf.form.experiences[i].name, spec, |move text| .Library(.SetExperienceName(i, move text)))
+            v.field("bonus", "Experience bonus", shelf.form.experiences[i].bonus, spec, |move text| .Library(.SetExperienceBonus(i, move text)))
             v.button_styled("remove", "Remove experience", st.button, .Library(.RemoveExperience(i)))
         }
     }
@@ -151,11 +151,98 @@ priv fn draw_npc_items(s: Model, shelf: Shelf, mut v: ui.View<Msg>, st: Styles) 
     }
 }
 
+priv struct Input {
+    field: Field
+    title: str
+}
+
+/// Short fields side by side.
+priv fn input_grid(mut v: ui.View<Msg>, st: Styles, form: Form, key: str, per_row: u64, inputs: Vec<Input>) {
+    v.col(key, ui.Box { h: .Hug, gap: 10.0 }) { v =>
+        for r in 0..(inputs.len() + per_row - 1u64) / per_row {
+            v.row_at("row", r, ui.Box { h: .Hug, gap: 8.0 }) { v =>
+                for i in r * per_row..(r + 1u64) * per_row {
+                    v.col_at("cell", i, ui.Box { w: .Fill, h: .Hug }) { v =>
+                        if i < inputs.len() { web.input(mut v, st, form, inputs[i].field, "input", inputs[i].title) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_weapons(shelf: Shelf, mut v: ui.View<Msg>, st: Styles) {
+    let spec = ui.FieldSpec { h: .Fixed { pt: 40.0 }, style: st.field }
+    let narrow = v.width() < NARROW
+    web.label(mut v, st, "weapons-label", "Weapons")
+    for i in 0..shelf.form.hero.weapons.len() {
+        let weapon = shelf.form.hero.weapons[i].clone()
+        v.col_at("weapon", i, ui.Box { h: .Hug, gap: 6.0, style: st.panel }) { v =>
+            v.text_box("name-label", "Weapon name", .Fill, .Hug, st.muted)
+            v.field("name", "Weapon name", weapon.name, spec, |move text| .Library(.SetWeaponName(i, move text)))
+            v.text_box("trait-label", "Trait", .Fill, .Hug, st.muted)
+            let traits: Vec<Choice> = []
+            for t in domain.traits() {
+                traits.push(Choice { label: t.label(), active: weapon.attack_trait == t, msg: .Library(.SetWeaponTrait(i, t)) })
+            }
+            web.choices(mut v, st, "traits", if narrow { 2u64 } else { 3u64 }, traits)
+            v.text_box("range-label", "Range", .Fill, .Hug, st.muted)
+            let ranges: Vec<Choice> = []
+            for range in domain.attack_ranges() {
+                ranges.push(Choice { label: range.label(), active: weapon.attack_range == range, msg: .Library(.SetWeaponRange(i, range)) })
+            }
+            web.choices(mut v, st, "ranges", if narrow { 3u64 } else { 5u64 }, ranges)
+            v.text_box("damage-label", "Damage dice, for example d8+3", .Fill, .Hug, st.muted)
+            v.field("damage", "Weapon damage", weapon.damage, spec, |move text| .Library(.SetWeaponDamage(i, move text)))
+            let kinds: Vec<Choice> = []
+            for kind in [domain.DamageType.Physical, .Magic] {
+                kinds.push(Choice { label: kind.label(), active: weapon.damage_type == kind, msg: .Library(.SetWeaponDamageType(i, kind)) })
+            }
+            web.choices(mut v, st, "damage-types", 2u64, kinds)
+            v.text_box("feature-label", "Feature", .Fill, .Hug, st.muted)
+            v.field("feature", "Weapon feature", weapon.feature, spec, |move text| .Library(.SetWeaponFeature(i, move text)))
+            v.button_styled("remove", "Remove weapon", st.button, .Library(.RemoveWeapon(i)))
+        }
+    }
+    v.button_styled("add-weapon", "Add weapon", st.button, .Library(.AddWeapon))
+}
+
+priv fn draw_hero(shelf: Shelf, mut v: ui.View<Msg>, st: Styles) {
+    let form = shelf.form.clone()
+    let narrow = v.width() < NARROW
+    web.input_grid(mut v, st, form, "origin", 2u64, [
+        Input { field: .Class, title: "Class" }, Input { field: .Subclass, title: "Subclass" },
+        Input { field: .Ancestry, title: "Ancestry" }, Input { field: .Community, title: "Community" },
+        Input { field: .Level, title: "Level" }, Input { field: .Proficiency, title: "Proficiency" },
+    ])
+    web.label(mut v, st, "traits-label", "Traits")
+    web.input_grid(mut v, st, form, "trait-values", if narrow { 2u64 } else { 3u64 }, [
+        Input { field: .Agility, title: "Agility" }, Input { field: .Strength, title: "Strength" },
+        Input { field: .Finesse, title: "Finesse" }, Input { field: .Instinct, title: "Instinct" },
+        Input { field: .Presence, title: "Presence" }, Input { field: .Knowledge, title: "Knowledge" },
+    ])
+    web.label(mut v, st, "defence-label", "Health and defence")
+    web.input_grid(mut v, st, form, "defence", 2u64, [
+        Input { field: .Evasion, title: "Evasion" }, Input { field: .Armor, title: "Armor" },
+        Input { field: .HeroHp, title: "HP" }, Input { field: .HeroStress, title: "Stress" },
+        Input { field: .Hope, title: "Hope" }, Input { field: .Gold, title: "Gold" },
+        Input { field: .HeroMajor, title: "Major threshold" }, Input { field: .HeroSevere, title: "Severe threshold" },
+    ])
+    web.draw_experiences(shelf, mut v, st)
+    web.draw_weapons(shelf, mut v, st)
+    web.input(mut v, st, form, .ClassFeatures, "class-features", "Class features")
+    web.input(mut v, st, form, .DomainCards, "domain-cards", "Domain cards")
+    web.input(mut v, st, form, .Inventory, "inventory", "Inventory")
+    web.input(mut v, st, form, .Conditions, "conditions", "Conditions")
+    web.input(mut v, st, form, .Notes, "notes", "Notes")
+}
+
 priv fn draw_form(s: Model, shelf: Shelf, mut v: ui.View<Msg>, st: Styles) {
     let form = shelf.form.clone()
     web.input(mut v, st, form, .Name, "name", "Name")
-    web.input(mut v, st, form, .Description, "description", "Description")
+    if shelf.section != .Heroes { web.input(mut v, st, form, .Description, "description", "Description") }
     match shelf.section {
+        .Heroes => web.draw_hero(shelf, mut v, st),
         .Adversaries => web.draw_stats(shelf, mut v, st),
         .Items => {
             web.label(mut v, st, "kind-label", "Kind")
@@ -195,8 +282,8 @@ priv fn draw_stat_block(form: Form, mut v: ui.View<Msg>, st: Styles, width: f32)
     web.line(mut v, st, "tracks", "HP ${s.hp} · Stress ${s.stress}")
     let attack = "${s.attack_name} (${s.attack_range.label()}): modifier ${web.with_sign(s.modifier)}, ${s.damage} ${s.damage_type.label()}"
     web.paragraph(mut v, "attack", attack, width, st.text)
-    for i in 0..s.experiences.len() {
-        let e = s.experiences[i].clone()
+    for i in 0..form.experiences.len() {
+        let e = form.experiences[i].clone()
         v.col_at("experience", i, ui.Box { h: .Hug }) { v =>
             web.paragraph(mut v, "text", "Experience: ${e.name} ${web.with_sign(e.bonus)}", width, st.text)
         }
@@ -222,7 +309,13 @@ priv fn draw_entry(s: Model, shelf: Shelf, mut v: ui.View<Msg>, st: Styles, narr
             web.draw_stat_block(shelf.form, mut v, st, width)
             v.button_styled("duplicate", "Copy to my library", st.primary, .Library(.Duplicate))
         } else {
-            v.text("heading", if shelf.selected.is_empty() { "New entry" } else { "Edit entry" }, st.title)
+            let new = shelf.selected.is_empty()
+            let heading = if shelf.section == .Heroes {
+                if new { "New hero" } else { "Edit hero" }
+            } else {
+                if new { "New entry" } else { "Edit entry" }
+            }
+            v.text("heading", heading, st.title)
             web.draw_form(s, shelf, mut v, st)
             v.row("actions", ui.Box { h: .Hug, gap: 8.0 }) { v =>
                 v.button_styled("save", "Save", st.primary, .Library(.Save))
@@ -250,11 +343,16 @@ priv fn draw_results(shelf: Shelf, mut v: ui.View<Msg>, st: Styles) {
             .Adversaries => "New adversary",
             .Items => "New item",
             .Npcs => "New NPC",
+            .Heroes => "New hero",
         }
         v.button_styled("new", title, st.primary, .Library(.New))
         v.button_styled("reload", "Reload", st.button, .Library(.Refresh))
-        web.label(mut v, st, "search-label", "Search by name")
-        v.field("search", "Search by name", shelf.query, spec, |move text| .Library(.Search(move text)))
+        if shelf.section == .Heroes {
+            if !shelf.entries.is_empty() { web.label(mut v, st, "size", "Party size: ${shelf.entries.len()}") }
+        } else {
+            web.label(mut v, st, "search-label", "Search by name")
+            v.field("search", "Search by name", shelf.query, spec, |move text| .Library(.Search(move text)))
+        }
         if shelf.section == .Adversaries {
             let tiers: Vec<Choice> = [Choice { label: "All", active: shelf.tier == 0u64, msg: .Library(.FilterTier(0u64)) }]
             for tier in 1u64..=4u64 {
@@ -262,7 +360,7 @@ priv fn draw_results(shelf: Shelf, mut v: ui.View<Msg>, st: Styles) {
             }
             web.choices(mut v, st, "tier-filter", 5u64, tiers)
         }
-        if shelf.section != .Npcs {
+        if shelf.section == .Adversaries || shelf.section == .Items {
             let labels: Vec<str> = []
             if shelf.section == .Adversaries {
                 for kind in domain.adversary_types() { labels.push(kind.label()) }
@@ -276,7 +374,8 @@ priv fn draw_results(shelf: Shelf, mut v: ui.View<Msg>, st: Styles) {
             web.choices(mut v, st, "kind-filter", 2u64, options)
         }
         if shelf.entries.is_empty() {
-            web.label(mut v, st, "empty", if shelf.loading { "Loading…" } else { "Nothing found." })
+            let none = if shelf.section == .Heroes { "No heroes yet." } else { "Nothing found." }
+            web.label(mut v, st, "empty", if shelf.loading { "Loading…" } else { none })
         }
         for entry in shelf.entries {
             let style = if entry.id == shelf.selected { st.primary } else { st.button }

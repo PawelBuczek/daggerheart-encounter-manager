@@ -6,6 +6,8 @@ pub enum Section {
     Adversaries
     Items
     Npcs
+    /// The party. Not part of the library, but edited the same way.
+    Heroes
 }
 
 pub fn Section.path(s: Section) -> str {
@@ -13,6 +15,14 @@ pub fn Section.path(s: Section) -> str {
         .Adversaries => "adversaries",
         .Items => "items",
         .Npcs => "npcs",
+        .Heroes => "heroes",
+    }
+}
+
+pub fn Section.url(s: Section) -> str {
+    match s {
+        .Adversaries | .Items | .Npcs => "/api/library/${s.path()}",
+        .Heroes => "/api/heroes",
     }
 }
 
@@ -21,6 +31,7 @@ pub fn Section.index(s: Section) -> u64 {
         .Adversaries => 0u64,
         .Items => 1u64,
         .Npcs => 2u64,
+        .Heroes => 3u64,
     }
 }
 
@@ -41,6 +52,30 @@ pub enum Field {
     Modifier
     AttackName
     Damage
+    Class
+    Subclass
+    Ancestry
+    Community
+    Level
+    Agility
+    Strength
+    Finesse
+    Instinct
+    Presence
+    Knowledge
+    Proficiency
+    Evasion
+    HeroHp
+    HeroStress
+    Hope
+    Armor
+    HeroMajor
+    HeroSevere
+    ClassFeatures
+    DomainCards
+    Inventory
+    Gold
+    Conditions
 }
 
 @derive(Eq, Show)
@@ -72,11 +107,49 @@ pub struct StatForm {
     pub attack_range: domain.AttackRange = .Melee
     pub damage: str = "1d6"
     pub damage_type: domain.DamageType = .Physical
-    pub experiences: Vec<ExperienceForm> = []
     pub features: Vec<FeatureForm> = []
 }
 
-/// One form for all three sections; each uses the fields it needs.
+@derive(Eq, Show)
+pub struct WeaponForm {
+    pub name: str = ""
+    pub attack_trait: domain.Trait = .Agility
+    pub attack_range: domain.AttackRange = .Melee
+    pub damage: str = "d8"
+    pub damage_type: domain.DamageType = .Physical
+    pub feature: str = ""
+}
+
+@derive(Eq, Show)
+pub struct HeroForm {
+    pub class_name: str = ""
+    pub subclass: str = ""
+    pub ancestry: str = ""
+    pub community: str = ""
+    pub level: str = "1"
+    pub agility: str = "0"
+    pub strength: str = "0"
+    pub finesse: str = "0"
+    pub instinct: str = "0"
+    pub presence: str = "0"
+    pub knowledge: str = "0"
+    pub proficiency: str = "1"
+    pub evasion: str = "10"
+    pub hp: str = "6"
+    pub stress: str = "6"
+    pub hope: str = "2"
+    pub armor: str = "0"
+    pub major: str = "1"
+    pub severe: str = "2"
+    pub class_features: str = ""
+    pub domain_cards: str = ""
+    pub weapons: Vec<WeaponForm> = []
+    pub inventory: str = ""
+    pub gold: str = ""
+    pub conditions: str = ""
+}
+
+/// One form for all sections; each uses the fields it needs.
 @derive(Eq, Show)
 pub struct Form {
     pub name: str = ""
@@ -90,6 +163,9 @@ pub struct Form {
     /// Whether an NPC has a stat block. Adversaries always do.
     pub has_stats: bool = false
     pub stats: StatForm = StatForm {}
+    /// Of the stat block or the hero.
+    pub experiences: Vec<ExperienceForm> = []
+    pub hero: HeroForm = HeroForm {}
 }
 
 /// An entry as the list shows it.
@@ -118,6 +194,30 @@ pub fn Form.text(f: Form, field: Field) -> str {
         .Modifier => f.stats.modifier.clone(),
         .AttackName => f.stats.attack_name.clone(),
         .Damage => f.stats.damage.clone(),
+        .Class => f.hero.class_name.clone(),
+        .Subclass => f.hero.subclass.clone(),
+        .Ancestry => f.hero.ancestry.clone(),
+        .Community => f.hero.community.clone(),
+        .Level => f.hero.level.clone(),
+        .Agility => f.hero.agility.clone(),
+        .Strength => f.hero.strength.clone(),
+        .Finesse => f.hero.finesse.clone(),
+        .Instinct => f.hero.instinct.clone(),
+        .Presence => f.hero.presence.clone(),
+        .Knowledge => f.hero.knowledge.clone(),
+        .Proficiency => f.hero.proficiency.clone(),
+        .Evasion => f.hero.evasion.clone(),
+        .HeroHp => f.hero.hp.clone(),
+        .HeroStress => f.hero.stress.clone(),
+        .Hope => f.hero.hope.clone(),
+        .Armor => f.hero.armor.clone(),
+        .HeroMajor => f.hero.major.clone(),
+        .HeroSevere => f.hero.severe.clone(),
+        .ClassFeatures => f.hero.class_features.clone(),
+        .DomainCards => f.hero.domain_cards.clone(),
+        .Inventory => f.hero.inventory.clone(),
+        .Gold => f.hero.gold.clone(),
+        .Conditions => f.hero.conditions.clone(),
     }
 }
 
@@ -138,6 +238,30 @@ pub fn Form.set(mut f: Form, field: Field, move text: str) {
         .Modifier => f.stats.modifier = move text,
         .AttackName => f.stats.attack_name = move text,
         .Damage => f.stats.damage = move text,
+        .Class => f.hero.class_name = move text,
+        .Subclass => f.hero.subclass = move text,
+        .Ancestry => f.hero.ancestry = move text,
+        .Community => f.hero.community = move text,
+        .Level => f.hero.level = move text,
+        .Agility => f.hero.agility = move text,
+        .Strength => f.hero.strength = move text,
+        .Finesse => f.hero.finesse = move text,
+        .Instinct => f.hero.instinct = move text,
+        .Presence => f.hero.presence = move text,
+        .Knowledge => f.hero.knowledge = move text,
+        .Proficiency => f.hero.proficiency = move text,
+        .Evasion => f.hero.evasion = move text,
+        .HeroHp => f.hero.hp = move text,
+        .HeroStress => f.hero.stress = move text,
+        .Hope => f.hero.hope = move text,
+        .Armor => f.hero.armor = move text,
+        .HeroMajor => f.hero.major = move text,
+        .HeroSevere => f.hero.severe = move text,
+        .ClassFeatures => f.hero.class_features = move text,
+        .DomainCards => f.hero.domain_cards = move text,
+        .Inventory => f.hero.inventory = move text,
+        .Gold => f.hero.gold = move text,
+        .Conditions => f.hero.conditions = move text,
     }
 }
 
@@ -171,18 +295,49 @@ priv fn threshold(label: str, text: str) -> Result<Option<u64>, str> {
     }
 }
 
-priv fn block(name: str, description: str, s: StatForm) -> Result<domain.StatBlock, str> {
+priv fn experience_list(forms: [ExperienceForm]) -> Result<Vec<domain.Experience>, str> {
+    let experiences: Vec<domain.Experience> = []
+    for e in forms {
+        let bonus = web.signed("Experience bonus", e.bonus)?
+        experiences.push(domain.Experience { name: e.name.trim().clone(), bonus })
+    }
+    .Ok(move experiences)
+}
+
+priv fn hero_data(f: Form) -> Result<domain.HeroData, str> {
+    let h = f.hero.clone()
+    let weapons: Vec<domain.Weapon> = []
+    for w in h.weapons {
+        weapons.push(domain.Weapon {
+            name: w.name.trim().clone(), attack_trait: w.attack_trait, attack_range: w.attack_range,
+            damage: w.damage.trim().clone(), damage_type: w.damage_type, feature: w.feature.clone(),
+        })
+    }
+    .Ok(domain.HeroData {
+        name: f.name.trim().clone(), class_name: h.class_name.clone(), subclass: h.subclass.clone(),
+        ancestry: h.ancestry.clone(), community: h.community.clone(), level: web.whole("Level", h.level)?,
+        traits: domain.Traits {
+            agility: web.signed("Agility", h.agility)?, strength: web.signed("Strength", h.strength)?,
+            finesse: web.signed("Finesse", h.finesse)?, instinct: web.signed("Instinct", h.instinct)?,
+            presence: web.signed("Presence", h.presence)?, knowledge: web.signed("Knowledge", h.knowledge)?,
+        },
+        proficiency: web.whole("Proficiency", h.proficiency)?, evasion: web.whole("Evasion", h.evasion)?,
+        hp: web.whole("HP", h.hp)?, stress: web.whole("Stress", h.stress)?, hope: web.whole("Hope", h.hope)?,
+        armor: web.whole("Armor", h.armor)?, major_threshold: web.whole("Major threshold", h.major)?,
+        severe_threshold: web.whole("Severe threshold", h.severe)?, experiences: web.experience_list(f.experiences)?,
+        class_features: h.class_features.clone(), domain_cards: h.domain_cards.clone(), weapons: move weapons,
+        inventory: h.inventory.clone(), gold: h.gold.clone(), conditions: h.conditions.clone(), notes: f.notes.clone(),
+    })
+}
+
+priv fn block(name: str, description: str, s: StatForm, forms: [ExperienceForm]) -> Result<domain.StatBlock, str> {
     let difficulty = web.whole("Difficulty", s.difficulty)?
     let major = web.threshold("Major threshold", s.major)?
     let severe = web.threshold("Severe threshold", s.severe)?
     let hp = web.whole("HP", s.hp)?
     let stress = web.whole("Stress", s.stress)?
     let modifier = web.signed("Attack modifier", s.modifier)?
-    let experiences: Vec<domain.Experience> = []
-    for e in s.experiences {
-        let bonus = web.signed("Experience bonus", e.bonus)?
-        experiences.push(domain.Experience { name: e.name.trim().clone(), bonus })
-    }
+    let experiences = web.experience_list(forms)?
     let features: Vec<domain.Feature> = []
     for f in s.features {
         let fear_cost = web.whole("Fear cost", f.fear_cost)?
@@ -201,7 +356,7 @@ pub fn encode(section: Section, f: Form, version: i64) -> Result<str, str> {
     let name = f.name.trim()
     match section {
         .Adversaries => {
-            let data = web.block(name, f.description, f.stats)?
+            let data = web.block(name, f.description, f.stats, f.experiences)?
             if domain.check_stat_block(data) is .Some(problem) { return .Err(problem.clone()) }
             .Ok(std.json.encode(contract.Write { data: move data, version }))
         }
@@ -215,12 +370,17 @@ pub fn encode(section: Section, f: Form, version: i64) -> Result<str, str> {
         }
         .Npcs => {
             let stats: Option<domain.StatBlock> = .None
-            if f.has_stats { stats = .Some(web.block(name, "", f.stats)?) }
+            if f.has_stats { stats = .Some(web.block(name, "", f.stats, f.experiences)?) }
             let data = domain.NpcData {
                 name: name.clone(), description: f.description.clone(), motivation: f.motivation.clone(),
                 notes: f.notes.clone(), stats: move stats, item_ids: f.item_ids.clone(),
             }
             if domain.check_npc(data) is .Some(problem) { return .Err(problem.clone()) }
+            .Ok(std.json.encode(contract.Write { data: move data, version }))
+        }
+        .Heroes => {
+            let data = web.hero_data(f)?
+            if domain.check_hero(data) is .Some(problem) { return .Err(problem.clone()) }
             .Ok(std.json.encode(contract.Write { data: move data, version }))
         }
     }
@@ -233,9 +393,13 @@ priv fn optional_text(n: Option<u64>) -> str {
     }
 }
 
-priv fn stat_form(s: domain.StatBlock) -> StatForm {
+priv fn experience_forms(list: [domain.Experience]) -> Vec<ExperienceForm> {
     let experiences: Vec<ExperienceForm> = []
-    for e in s.experiences { experiences.push(ExperienceForm { name: e.name.clone(), bonus: "${e.bonus}" }) }
+    for e in list { experiences.push(ExperienceForm { name: e.name.clone(), bonus: "${e.bonus}" }) }
+    experiences
+}
+
+priv fn stat_form(s: domain.StatBlock) -> StatForm {
     let features: Vec<FeatureForm> = []
     for f in s.features {
         features.push(FeatureForm { name: f.name.clone(), kind: f.kind, fear_cost: "${f.fear_cost}", text: f.text.clone() })
@@ -245,7 +409,37 @@ priv fn stat_form(s: domain.StatBlock) -> StatForm {
         major: web.optional_text(s.major_threshold), severe: web.optional_text(s.severe_threshold),
         hp: "${s.hp}", stress: "${s.stress}", modifier: "${s.attack_modifier}", attack_name: s.attack_name.clone(),
         attack_range: s.attack_range, damage: s.damage.clone(), damage_type: s.damage_type,
-        experiences: move experiences, features: move features,
+        features: move features,
+    }
+}
+
+priv fn hero_entry(r: contract.Record<domain.HeroData>) -> Entry {
+    let h = r.data.clone()
+    let weapons: Vec<WeaponForm> = []
+    for w in h.weapons {
+        weapons.push(WeaponForm {
+            name: w.name.clone(), attack_trait: w.attack_trait, attack_range: w.attack_range,
+            damage: w.damage.clone(), damage_type: w.damage_type, feature: w.feature.clone(),
+        })
+    }
+    let hero = HeroForm {
+        class_name: h.class_name.clone(), subclass: h.subclass.clone(), ancestry: h.ancestry.clone(),
+        community: h.community.clone(), level: "${h.level}", agility: "${h.traits.agility}",
+        strength: "${h.traits.strength}", finesse: "${h.traits.finesse}", instinct: "${h.traits.instinct}",
+        presence: "${h.traits.presence}", knowledge: "${h.traits.knowledge}", proficiency: "${h.proficiency}",
+        evasion: "${h.evasion}", hp: "${h.hp}", stress: "${h.stress}", hope: "${h.hope}", armor: "${h.armor}",
+        major: "${h.major_threshold}", severe: "${h.severe_threshold}", class_features: h.class_features.clone(),
+        domain_cards: h.domain_cards.clone(), weapons: move weapons, inventory: h.inventory.clone(),
+        gold: h.gold.clone(), conditions: h.conditions.clone(),
+    }
+    let summary = "Level ${h.level}"
+    if !h.class_name.is_empty() {
+        summary.push(" ")
+        summary.push(h.class_name)
+    }
+    Entry {
+        id: r.id.clone(), builtin: r.builtin, version: r.version, summary: move summary,
+        form: Form { name: h.name.clone(), notes: h.notes.clone(), experiences: web.experience_forms(h.experiences), hero: move hero },
     }
 }
 
@@ -253,7 +447,10 @@ priv fn adversary_entry(r: contract.Record<domain.StatBlock>) -> Entry {
     Entry {
         id: r.id.clone(), builtin: r.builtin, version: r.version,
         summary: "Tier ${r.data.tier} ${r.data.kind.label()}",
-        form: Form { name: r.data.name.clone(), description: r.data.description.clone(), stats: web.stat_form(r.data) },
+        form: Form {
+            name: r.data.name.clone(), description: r.data.description.clone(), stats: web.stat_form(r.data),
+            experiences: web.experience_forms(r.data.experiences),
+        },
     }
 }
 
@@ -276,6 +473,7 @@ priv fn npc_entry(r: contract.Record<domain.NpcData>) -> Entry {
     if r.data.stats is .Some(stats) {
         form.has_stats = true
         form.stats = web.stat_form(stats)
+        form.experiences = web.experience_forms(stats.experiences)
     }
     Entry { id: r.id.clone(), builtin: r.builtin, version: r.version, summary: "", form: move form }
 }
@@ -299,6 +497,11 @@ pub fn decode_page(section: Section, body: str) -> Option<(Vec<Entry>, bool)> {
             for r in page.items { entries.push(web.npc_entry(r)) }
             .Some((move entries, page.more))
         }
+        .Heroes => {
+            let .Ok(page) = try std.json.decode<contract.Page<domain.HeroData>>(body) else { return .None }
+            for r in page.items { entries.push(web.hero_entry(r)) }
+            .Some((move entries, page.more))
+        }
     }
 }
 
@@ -316,6 +519,10 @@ pub fn decode_record(section: Section, body: str) -> Option<Entry> {
         .Npcs => {
             let .Ok(r) = try std.json.decode<contract.Record<domain.NpcData>>(body) else { return .None }
             .Some(web.npc_entry(r))
+        }
+        .Heroes => {
+            let .Ok(r) = try std.json.decode<contract.Record<domain.HeroData>>(body) else { return .None }
+            .Some(web.hero_entry(r))
         }
     }
 }

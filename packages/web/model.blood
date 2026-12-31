@@ -22,6 +22,7 @@ pub struct HostResponse {
 @derive(Copy, Eq, Show)
 pub enum Tab {
     Encounters
+    Heroes
     Adversaries
     Items
     Npcs
@@ -33,6 +34,7 @@ pub fn Tab.section(t: Tab) -> Option<Section> {
         .Adversaries => .Some(.Adversaries),
         .Items => .Some(.Items),
         .Npcs => .Some(.Npcs),
+        .Heroes => .Some(.Heroes),
         .Encounters | .About => .None,
     }
 }
@@ -58,7 +60,9 @@ pub struct ItemName {
 pub struct Model {
     pub tab: Tab = .Encounters
     /// One per `Section`, in `Section.index` order.
-    pub shelves: Vec<Shelf> = [Shelf { section: .Adversaries }, Shelf { section: .Items }, Shelf { section: .Npcs }]
+    pub shelves: Vec<Shelf> = [
+        Shelf { section: .Adversaries }, Shelf { section: .Items }, Shelf { section: .Npcs }, Shelf { section: .Heroes },
+    ]
     pub item_names: Vec<ItemName> = []
     pub srd_loaded: bool = false
     pub items: Vec<contract.Encounter> = []
@@ -252,7 +256,7 @@ pub fn respond(mut s: Model, response: HostResponse) {
     if response.tag.starts_with("library ") {
         let parts = response.tag.split(" ")
         if parts.len() != 3u64 { return }
-        for section in [Section.Adversaries, .Items, .Npcs] {
+        for section in [Section.Adversaries, .Items, .Npcs, .Heroes] {
             if section.path() == parts[2u64] {
                 web.respond_shelf(mut s.shelves[section.index()], parts[1u64], response, mut s.outbox)
             }
