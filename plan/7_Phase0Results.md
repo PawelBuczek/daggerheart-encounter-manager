@@ -1,6 +1,6 @@
 # Phase 0 results
 
-Run on 31 December 2026 with Blood `0.0.28`. Code is in [`spikes/`](../spikes); it is throwaway.
+Run on 31 December 2026 with Blood `0.0.28`. The spike code was throwaway and was deleted once phase 1 replaced it; the "How to run" steps and paths below are kept as a record.
 
 **Verdict: continue with Blood for both backend and frontend.** The TypeScript fallback is not needed.
 

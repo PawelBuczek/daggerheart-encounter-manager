@@ -1,0 +1,38 @@
+namespace contract
+
+/// Header every write must carry. A cross-origin page cannot set it without a
+/// preflight, which the API never allows.
+pub const CSRF_HEADER: str = "x-requested-with"
+pub const CSRF_VALUE: str = "encounter-manager"
+
+@derive(std.Json, Eq, Show)
+pub struct Encounter {
+    pub id: str,
+    pub name: str,
+    pub notes: str,
+    pub version: i64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct EncounterList {
+    pub items: Vec<Encounter>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct NewEncounter {
+    pub name: str,
+    pub notes: str,
+}
+
+/// `version` is the version the edit started from; a stale one is refused.
+@derive(std.Json, Eq, Show)
+pub struct EncounterUpdate {
+    pub name: str,
+    pub notes: str,
+    pub version: i64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ApiError {
+    pub message: str,
+}

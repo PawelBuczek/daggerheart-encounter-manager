@@ -1,0 +1,201 @@
+/// UI state and how messages and server replies change it. The app cannot reach the
+/// network itself: it queues `HostRequest`s for the JavaScript bridge.
+namespace web
+
+/// A request the host performs with `fetch`.
+@derive(std.Json, Eq, Show)
+pub struct HostRequest {
+    pub method: str,
+    pub path: str,
+    pub tag: str,
+    pub body: str,
+}
+
+/// `status` is 0 when the server could not be reached.
+@derive(std.Json, Eq, Show)
+pub struct HostResponse {
+    pub tag: str,
+    pub status: u64,
+    pub body: str,
+}
+
+pub enum Msg {
+    New
+    Select(str)
+    SetName(str)
+    SetNotes(str)
+    Save
+    Discard
+    Reload
+}
+
+pub struct Model {
+    pub items: Vec<contract.Encounter> = []
+    /// Id of the encounter in the editor, empty for one not saved yet.
+    pub selected: str = ""
+    pub name: str = ""
+    pub notes: str = ""
+    pub version: i64 = 0
+    pub dirty: bool = false
+    pub saving: bool = false
+    pub status: str = ""
+    pub outbox: Vec<HostRequest> = []
+}
+
+pub fn start() -> Model {
+    let model = Model {}
+    web.request_list(mut model)
+    model
+}
+
+priv fn request(mut s: Model, method: str, path: str, tag: str, body: str) {
+    s.outbox.push(HostRequest { method: method.clone(), path: path.clone(), tag: tag.clone(), body: body.clone() })
+}
+
+priv fn request_list(mut s: Model) {
+    web.request(mut s, "GET", "/api/encounters", "list", "")
+    s.status = "Loading…"
+}
+
+priv fn find(s: Model, id: str) -> Option<u64> {
+    for i in 0..s.items.len() {
+        if s.items.get_view(i) is .Some(item) && item.id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Puts the server's copy of the selected encounter into the editor.
+priv fn show_selected(mut s: Model) {
+    s.name = ""
+    s.notes = ""
+    s.version = 0
+    s.dirty = false
+    if web.find(s, s.selected) is .Some(i) && s.items.get_view(i) is .Some(item) {
+        s.name = item.name.clone()
+        s.notes = item.notes.clone()
+        s.version = item.version
+    } else {
+        s.selected = ""
+    }
+}
+
+/// Switches the editor, unless that would lose unsent text.
+priv fn open(mut s: Model, move id: str) {
+    if s.saving {
+        s.status = "Saving, one moment."
+    } else if s.dirty {
+        s.status = "Save or discard your changes first."
+    } else {
+        s.selected = move id
+        web.show_selected(mut s)
+        s.status = ""
+    }
+}
+
+priv fn save(mut s: Model) {
+    if s.saving { return }
+    let name = s.name.trim()
+    if domain.check_encounter(name, s.notes) is .Some(problem) {
+        s.status = problem.message()
+        return
+    }
+    if s.selected.is_empty() {
+        let body = std.json.encode(contract.NewEncounter { name: move name, notes: s.notes.clone() })
+        web.request(mut s, "POST", "/api/encounters", "save", body)
+    } else {
+        let body = std.json.encode(contract.EncounterUpdate { name: move name, notes: s.notes.clone(), version: s.version })
+        let path = "/api/encounters/${s.selected}"
+        web.request(mut s, "PUT", path, "save", body)
+    }
+    s.saving = true
+    s.status = "Saving…"
+}
+
+pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    web.update(mut s, move msg)
+    cmds
+}
+
+pub fn update(mut s: Model, move msg: Msg) {
+    match move msg {
+        .New => web.open(mut s, ""),
+        .Select(id) => web.open(mut s, move id),
+        .SetName(text) => {
+            s.name = move text
+            s.dirty = true
+        }
+        .SetNotes(text) => {
+            s.notes = move text
+            s.dirty = true
+        }
+        .Save => web.save(mut s),
+        .Discard => {
+            if !s.saving {
+                web.show_selected(mut s)
+                s.status = "Changes discarded."
+            }
+        }
+        .Reload => {
+            if !s.saving {
+                s.dirty = false
+                web.request_list(mut s)
+            }
+        }
+    }
+}
+
+priv fn failure_text(response: HostResponse) -> str {
+    if response.status == 0u64 {
+        "Cannot reach the server."
+    } else if response.status == 409u64 {
+        "Changed on another device. Reload replaces your text with that copy."
+    } else {
+        match try std.json.decode<contract.ApiError>(response.body) {
+            .Ok(error) => error.message.clone(),
+            .Err(_) => "The server failed (${response.status}).",
+        }
+    }
+}
+
+priv fn listed(mut s: Model, body: str) {
+    match try std.json.decode<contract.EncounterList>(body) {
+        .Ok(list) => {
+            s.items = []
+            for item in list.items { s.items.push(item.clone()) }
+            // Text typed while the list was loading stays.
+            if !s.dirty { web.show_selected(mut s) }
+            s.status = ""
+        }
+        .Err(_) => s.status = "The server sent a reply this page does not understand.",
+    }
+}
+
+priv fn saved(mut s: Model, body: str) {
+    match try std.json.decode<contract.Encounter>(body) {
+        .Ok(item) => {
+            // The editor cannot switch while saving, so the reply belongs to it.
+            s.selected = item.id.clone()
+            s.version = item.version
+            s.dirty = s.name.trim() != item.name || s.notes != item.notes
+            let rest: Vec<contract.Encounter> = [item.clone()]
+            for other in s.items {
+                if other.id != item.id { rest.push(other.clone()) }
+            }
+            s.items = move rest
+            s.status = "Saved."
+        }
+        .Err(_) => s.status = "The server sent a reply this page does not understand.",
+    }
+}
+
+/// Applies a reply from the host.
+pub fn respond(mut s: Model, response: HostResponse) {
+    if response.tag == "save" { s.saving = false }
+    if response.status < 200u64 || response.status >= 300u64 {
+        s.status = web.failure_text(response)
+    } else if response.tag == "list" {
+        web.listed(mut s, response.body)
+    } else {
+        web.saved(mut s, response.body)
+    }
+}

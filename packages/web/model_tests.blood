@@ -1,0 +1,60 @@
+namespace web
+
+priv fn reply(mut s: Model, tag: str, status: u64, body: str) {
+    web.respond(mut s, HostResponse { tag: tag.clone(), status, body: body.clone() })
+}
+
+priv fn saved_item(name: str, version: i64) -> str {
+    std.json.encode(contract.Encounter { id: "a1", name: name.clone(), notes: "", version })
+}
+
+priv fn typed(name: str) -> Model {
+    let s = Model {}
+    web.update(mut s, .SetName(name.clone()))
+    web.update(mut s, .Save)
+    s
+}
+
+test "a new encounter is posted once and then updated with its version" {
+    let s = web.typed(" Ambush ")
+    web.update(mut s, .Save)
+    assert s.outbox.len() == 1u64
+    assert s.outbox[0u64].method == "POST"
+
+    web.reply(mut s, "save", 201u64, web.saved_item("Ambush", 1))
+    assert !s.dirty && s.selected == "a1" && s.items.len() == 1u64
+
+    web.update(mut s, .Save)
+    assert s.outbox[1u64].path == "/api/encounters/a1"
+    assert std.json.decode<contract.EncounterUpdate>(s.outbox[1u64].body)?.version == 1
+}
+
+test "typing during a save stays unsaved" {
+    let s = web.typed("Ambush")
+    web.update(mut s, .SetName("Ambush at night"))
+    web.reply(mut s, "save", 201u64, web.saved_item("Ambush", 1))
+    assert s.dirty && s.name == "Ambush at night"
+}
+
+test "a failed or stale save keeps the text" {
+    let s = web.typed("Ambush")
+    web.reply(mut s, "save", 409u64, "")
+    assert s.dirty && !s.saving && s.name == "Ambush"
+    assert s.status.starts_with("Changed on another device")
+}
+
+test "unsaved text blocks switching until it is discarded" {
+    let s = Model {}
+    web.reply(mut s, "list", 200u64, "{\"items\":[{\"id\":\"a1\",\"name\":\"Old\",\"notes\":\"\",\"version\":3}]}")
+    web.update(mut s, .SetName("draft"))
+    web.update(mut s, .Select("a1"))
+    assert s.selected == "" && s.name == "draft"
+    web.update(mut s, .Discard)
+    web.update(mut s, .Select("a1"))
+    assert s.name == "Old" && s.version == 3
+}
+
+test "an empty name is not sent" {
+    let s = web.typed("   ")
+    assert s.outbox.is_empty() && !s.saving
+}

@@ -1,0 +1,68 @@
+namespace server
+
+/// Highest migration this binary needs before it reports ready.
+pub const SCHEMA_VERSION: i64 = 1
+
+const HEALTH: u32 = 1u32
+const READY: u32 = 2u32
+const ENCOUNTERS_LIST: u32 = 3u32
+const ENCOUNTERS_CREATE: u32 = 4u32
+const ENCOUNTERS_UPDATE: u32 = 5u32
+
+pub layer Api(secure_cookies: bool): http.App needs { sql.Db, std.sys.Random, std.sys.Stdio } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/api/healthz", HEALTH)?
+        b.add(.Get, "/api/readyz", READY)?
+        b.add(.Get, "/api/encounters", ENCOUNTERS_LIST)?
+        b.add(.Post, "/api/encounters", ENCOUNTERS_CREATE)?
+        b.add(.Put, "/api/encounters/{id}", ENCOUNTERS_UPDATE)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        server.route(req, secure_cookies)
+    }
+}
+
+priv fn route(req: http.Request, secure: bool) -> http.Response needs { sql.Db, std.sys.Random, std.sys.Stdio } {
+    let id = req.route_id
+    if id == HEALTH { return http.Response.text(200, "ok") }
+    if (id == ENCOUNTERS_CREATE || id == ENCOUNTERS_UPDATE) && !server.csrf_ok(req) {
+        return server.error(403, "The request did not come from this application.")
+    }
+    try {
+        if id == READY {
+            server.ready()?
+        } else if id == ENCOUNTERS_LIST {
+            server.list_encounters(req, secure)?
+        } else if id == ENCOUNTERS_CREATE {
+            server.create_encounter(req, secure)?
+        } else {
+            server.update_encounter(req, secure)?
+        }
+    } catch {
+        sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout => {
+            std.sys.Stdio.eprintln("database unavailable")
+            server.error(503, "The database is not available. Try again shortly.")
+        }
+        sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint
+            | sql.Error.Syntax { .. } | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction
+            | sql.Error.MigrationMismatch { .. } | sql.Error.Usage | sql.Error.Internal => {
+            std.sys.Stdio.eprintln("database error on route ${id}")
+            server.error(500, "Something went wrong on the server.")
+        }
+        std.os.Errno { .. } => {
+            std.sys.Stdio.eprintln("no randomness for a session token")
+            server.error(500, "Something went wrong on the server.")
+        }
+    }
+}
+
+priv fn ready() -> http.Response needs { sql.Db } fails { sql.Error } {
+    let applied = sql"SELECT count(*) FROM schema_migrations WHERE version = ${SCHEMA_VERSION}".scalar<i64>()?
+    if applied == 1 {
+        http.Response.text(200, "ready")
+    } else {
+        http.Response.text(503, "migrations pending")
+    }
+}

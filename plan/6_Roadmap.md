@@ -17,6 +17,18 @@ Each phase ends with something that runs and is tested.
 
 **First usable version: the end of phase 5** (preparation and live tracking, guest only, single device).
 
+## Phase 1 notes
+
+Done on 31 December 2026. A guest saves an encounter (name and notes) in Docker Desktop's Kubernetes and sees it after reload.
+
+- Ingress is Traefik, because ingress-nginx is retired.
+- The guest creation limit is global (60 a minute), not per client address. Revisit before any internet exposure.
+- Guests are not yet deleted after inactivity. Notes are a single-line field. There are no deep links or back-button handling.
+- Not tried: a real tablet, iOS Safari, Firefox, a screen reader.
+- Blood has no file embedding, so migrations are read from `migrations/` at run time.
+- `ui` text placed directly in a scroll container was clipped instead of wrapped on narrow screens.
+- `sql.migrate` runs each migration in a transaction, so a failed one can be fixed and applied again.
+
 Phase 0 comes first because its result can change the frontend work in every later phase.
 
 ## Testing

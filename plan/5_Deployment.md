@@ -14,7 +14,7 @@ Images are multi-stage builds. The build stage is Linux with Clang 16+, `wasm-ld
 
 ## Kubernetes
 
-- Target: Docker Desktop or kind, with an ingress controller, on `localhost`.
+- Target: Docker Desktop (Kubeadm), with Traefik as the ingress controller, on `http://localhost:8080`.
 - Plain manifests with Kustomize overlays (`local` now, others later).
 - One `api` replica while uploads are on a single-node volume.
 - Readiness and liveness endpoints, resource limits, non-root containers.

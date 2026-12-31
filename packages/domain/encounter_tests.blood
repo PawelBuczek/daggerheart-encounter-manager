@@ -1,0 +1,21 @@
+namespace domain
+
+test "limits count characters, not bytes" {
+    let name = ""
+    for _ in 0..100u64 { name.push("ą") }
+    assert domain.check_encounter(name, "") == .None
+    name.push("a")
+    assert domain.check_encounter(name, "") == .Some(.NameTooLong)
+}
+
+test "a name is required and NUL is refused" {
+    assert domain.check_encounter("", "notes") == .Some(.EmptyName)
+    assert domain.check_encounter("a", "b\0") == .Some(.ForbiddenCharacter)
+}
+
+test "only the UUID shape is accepted as an id" {
+    assert domain.is_uuid("0b9c4f1e-8a2d-4c55-9f00-ABCDEF012345")
+    assert !domain.is_uuid("0b9c4f1e-8a2d-4c55-9f00-abcdef01234")
+    assert !domain.is_uuid("0b9c4f1e08a2d-4c55-9f00-abcdef012345")
+    assert !domain.is_uuid("zb9c4f1e-8a2d-4c55-9f00-abcdef012345")
+}

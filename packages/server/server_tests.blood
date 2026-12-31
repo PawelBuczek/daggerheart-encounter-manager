@@ -1,0 +1,18 @@
+namespace server
+
+test "migration versions come from the file name" {
+    assert server.migration_version("0001_guests.sql") == .Some(1)
+    assert server.migration_version("0012_a_b.sql") == .Some(12)
+    assert server.migration_version("guests.sql") == .None
+    assert server.migration_version("x_guests.sql") == .None
+}
+
+test "the session cookie is hidden from scripts and other sites" {
+    let response = server.with_session_cookie(http.Response.status(204), "abc", true)
+    let cookie = response.header("Set-Cookie") ?? ""
+    assert cookie.starts_with("dem_session=abc")
+    assert cookie.contains("HttpOnly")
+    assert cookie.contains("Secure")
+    assert cookie.contains("SameSite=Lax")
+    assert cookie.contains("Max-Age=7776000")
+}

@@ -1,0 +1,98 @@
+namespace web
+
+/// Below this width the list sits above the editor.
+const NARROW: f32 = 720.0
+
+const TEXT: u32 = 0xedeef0u32
+const MUTED: u32 = 0xb0b4bau32
+const PANEL: u32 = 0x1c1c21u32
+const CONTROL: u32 = 0x2b2b33u32
+const EDGE: u32 = 0x55555fu32
+const ACCENT: u32 = 0x3b6ea8u32
+
+@derive(Copy)
+priv struct Styles {
+    page: ui.StyleId
+    panel: ui.StyleId
+    title: ui.StyleId
+    text: ui.StyleId
+    muted: ui.StyleId
+    button: ui.StyleId
+    primary: ui.StyleId
+    field: ui.StyleId
+}
+
+priv fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+priv fn filled(mut v: ui.View<Msg>, fill: u32, hover: u32) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(web.ink(fill)), hover_bg: .Some(web.ink(hover)), pressed_bg: .Some(web.ink(EDGE)),
+        border: .Some(web.ink(EDGE)), border_w: 1.0, radius: 8.0,
+        color: .Some(web.ink(TEXT)), pad: ui.Insets { left: 12.0, top: 10.0, right: 12.0, bottom: 10.0 },
+    })
+}
+
+priv fn styles(mut v: ui.View<Msg>) -> Styles {
+    let heading = ui.Font.body()
+    Styles {
+        page: v.style(ui.Style { pad: ui.Insets.all(16.0) })
+        panel: v.style(ui.Style { bg: .Some(web.ink(PANEL)), radius: 10.0, pad: ui.Insets.all(12.0) })
+        title: v.style(ui.Style { color: .Some(web.ink(TEXT)), font: heading })
+        text: v.style(ui.Style { color: .Some(web.ink(TEXT)) })
+        muted: v.style(ui.Style { color: .Some(web.ink(MUTED)) })
+        button: web.filled(mut v, CONTROL, 0x3a3a44u32)
+        primary: web.filled(mut v, ACCENT, 0x4a82c0u32)
+        field: web.filled(mut v, CONTROL, CONTROL)
+    }
+}
+
+priv fn draw_list(s: Model, mut v: ui.View<Msg>, st: Styles) {
+    v.col("list", ui.Box { style: st.panel, gap: 8.0, h: .Hug }) { v =>
+        v.button_styled("new", "New encounter", st.primary, .New)
+        v.button_styled("reload", "Reload", st.button, .Reload)
+        if s.items.is_empty() { v.text("empty", "Nothing saved yet.", st.muted) }
+        for item in s.items {
+            let style = if item.id == s.selected { st.primary } else { st.button }
+            v.button_styled(item.id, item.name, style, .Select(item.id.clone()))
+        }
+    }
+}
+
+priv fn draw_editor(s: Model, mut v: ui.View<Msg>, st: Styles) {
+    v.col("editor", ui.Box { style: st.panel, gap: 10.0, h: .Hug }) { v =>
+        v.text("heading", if s.selected.is_empty() { "New encounter" } else { "Edit encounter" }, st.title)
+        let spec = ui.FieldSpec { h: .Fixed { pt: 40.0 }, style: st.field }
+        v.text_box("name-label", "Name", .Fill, .Hug, st.muted)
+        v.field("name", "Encounter name", s.name, spec, |move text| .SetName(move text))
+        v.text_box("notes-label", "Notes", .Fill, .Hug, st.muted)
+        v.field("notes", "Notes", s.notes, spec, |move text| .SetNotes(move text))
+        v.row("actions", ui.Box { h: .Hug, gap: 8.0 }) { v =>
+            v.button_styled("save", "Save", st.primary, .Save)
+            if s.dirty { v.button_styled("discard", "Discard", st.button, .Discard) }
+        }
+        let state = if !s.status.is_empty() { s.status } else if s.dirty { "Unsaved changes." } else { "" }
+        v.text("status", state, st.text)
+    }
+}
+
+pub fn draw(s: Model, mut v: ui.View<Msg>) {
+    let narrow = v.width() < NARROW
+    let st = web.styles(mut v)
+    v.scroll("page", ui.Box { style: st.page, w: .Fill, h: .Fill, gap: 12.0 }) { v =>
+        v.text("app", "Encounter manager", st.title)
+        // Two short lines: text directly in a scroll container is clipped rather than wrapped.
+        v.col("guest", ui.Box { h: .Hug, gap: 2.0 }) { v =>
+            v.text("who", "You are a guest, known only by a cookie.", st.muted)
+            v.text("risk", "Clearing cookies loses access to your data.", st.muted)
+        }
+        if narrow {
+            web.draw_editor(s, mut v, st)
+            web.draw_list(s, mut v, st)
+        } else {
+            v.row("columns", ui.Box { h: .Hug, gap: 12.0 }) { v =>
+                v.col("left", ui.Box { w: .Fixed { pt: 280.0 }, h: .Hug }) { v => web.draw_list(s, mut v, st) }
+                v.col("right", ui.Box { w: .Fill, h: .Hug }) { v => web.draw_editor(s, mut v, st) }
+            }
+        }
+    }
+}

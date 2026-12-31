@@ -1,0 +1,51 @@
+/// Guest users and their cookie sessions. Only a SHA-256 of each token is stored;
+/// PostgreSQL computes it.
+namespace server
+
+pub const SESSION_COOKIE: str = "dem_session"
+pub const SESSION_SECONDS: u64 = 7776000u64
+const MAX_NEW_GUESTS_PER_MINUTE: i64 = 60
+
+@derive(sql.Row)
+priv struct UserRow {
+    id: str,
+}
+
+pub struct Session {
+    pub user_id: str
+    pub token: str
+}
+
+pub fn session_token(req: http.Request) -> Option<str> {
+    let token = http.cookie_str_opt(req.wire(), req.rx.view_of(), SESSION_COOKIE)?
+    if token.len() == 64u64 && std.enc.is_lower_hex(token) { .Some(token.clone()) } else { .None }
+}
+
+/// The live session of this request, with its expiry pushed back.
+pub fn find_session(req: http.Request) -> Option<Session> needs { sql.Db } fails { sql.Error } {
+    let .Some(token) = server.session_token(req) else { return .None }
+    let found = sql"UPDATE session SET expires_at = now() + interval '90 days' WHERE token_hash = encode(sha256(convert_to(${token}, 'UTF8')), 'hex') AND expires_at > now() RETURNING user_id::text AS id".returning_opt<UserRow>()?
+    match move found {
+        .Some(row) => .Some(Session { user_id: row.id.clone(), token: move token }),
+        .None => .None,
+    }
+}
+
+/// A new guest, or `None` when too many were created in the last minute.
+pub fn create_guest() -> Option<Session> needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let recent = sql"SELECT count(*) FROM app_user WHERE kind = 'guest' AND created_at > now() - interval '1 minute'".scalar<i64>()?
+    if recent >= MAX_NEW_GUESTS_PER_MINUTE { return .None }
+    let token = std.enc.hex_str(std.sys.Random.bytes(32u64)?.view_of())
+    let user = sql"INSERT INTO app_user(kind) VALUES ('guest') RETURNING id::text AS id".returning_one<UserRow>()?
+    let user_id = user.id.clone()
+    let _ = sql"INSERT INTO session(token_hash, user_id, expires_at) VALUES (encode(sha256(convert_to(${token}, 'UTF8')), 'hex'), (${user_id}::text)::uuid, now() + interval '90 days')".exec()?
+    .Some(Session { user_id: move user_id, token: move token })
+}
+
+pub fn with_session_cookie(move response: http.Response, token: str, secure: bool) -> http.Response {
+    let attrs = http.CookieOptions { secure, max_age: .Some(SESSION_SECONDS) }
+    match http.Cookie.format(SESSION_COOKIE, token, attrs) {
+        .Some(cookie) => response.with_added_header("Set-Cookie", cookie),
+        .None => response,
+    }
+}

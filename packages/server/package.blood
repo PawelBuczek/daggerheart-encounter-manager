@@ -1,8 +1,9 @@
 Package {
-    name: "api"
-    entry: "api.main"
+    name: "server"
+    entry: "server.main"
     deps: [
         Dep { name: "contract" },
+        Dep { name: "domain" },
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
         Dep { name: "sql", source: .Blood, caps: [.Clock] },
         Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] },

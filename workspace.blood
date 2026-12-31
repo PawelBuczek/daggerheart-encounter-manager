@@ -1,6 +1,6 @@
 Workspace {
     toolchain: "0.0.28"
-    members: ["spikes/contract", "spikes/api", "spikes/web"]
+    members: ["packages/domain", "packages/api-contract", "packages/server", "packages/web"]
     grants: [
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
         Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }

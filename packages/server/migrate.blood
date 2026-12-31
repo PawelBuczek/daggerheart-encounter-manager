@@ -1,0 +1,31 @@
+/// Applies the `NNNN_name.sql` files of a directory.
+namespace server
+
+@derive(Show)
+pub struct BadMigrationName {
+    pub name: str,
+}
+
+/// The version a file name starts with.
+pub fn migration_version(name: str) -> Option<i64> {
+    if !name.ends_with(".sql") { return .None }
+    let at = try { name.find("_")? } catch { std.NotFound => return .None }
+    let version: Option<i64> = try std.num.parse_i64(name[0u64..at])
+    version
+}
+
+pub fn migrate_from(dir: str) -> u64 needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError, std.Malformed, BadMigrationName } {
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(dir)? {
+        if entry.name.ends_with(".sql") { names.push(entry.name.clone()) }
+    }
+    // Zero-padded versions make name order the same as version order.
+    names.sort()
+    let migrations: Vec<sql.Migration> = []
+    for name in names {
+        let .Some(version) = server.migration_version(name) else { fail BadMigrationName { name: name.clone() } }
+        let up = std.sys.Fs.read_text(std.path.join(dir, name))?
+        migrations.push(sql.Migration { version, name: name.clone(), up: move up })
+    }
+    sql.migrate(migrations.view_of())?
+}

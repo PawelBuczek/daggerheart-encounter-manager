@@ -10,7 +10,7 @@ struct State {
 @export("open_surface")
 pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
     std.hot.box_new<State>(State {
-        model: web.Model {}
+        model: web.start()
         surface: ui.web.Surface.open<Msg>(width, height, reduced)
     })
 }
@@ -50,7 +50,7 @@ pub fn bridge_take(handle: u64, mut out: [u8]) -> u32 {
     let bytes = std.bytes.of_str(json)
     if bytes.len() <= out.len() {
         for i in 0..bytes.len() { out[i] = bytes[i] }
-        let _ = try s.model.outbox.remove(0u64)
+        s.model.outbox = s.model.outbox.slice(1u64, s.model.outbox.len())
     }
     bytes.len().to_u32()
 }
@@ -60,7 +60,7 @@ pub fn bridge_deliver(handle: u64, data: [u8]) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
     let text = try { std.text.from_utf8_slice(data)? } catch { std.Malformed => return false }
-    let response = try { std.json.decode<contract.HostResponse>(text)? } catch { std.json.Bad => return false }
+    let response = try { std.json.decode<web.HostResponse>(text)? } catch { std.json.Bad => return false }
     web.respond(mut s.model, response)
     s.surface.win.invalidate()
     true

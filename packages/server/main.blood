@@ -1,0 +1,93 @@
+/// `server` serves the API; `server migrate DIR` applies migrations and exits.
+/// Configured by `DATABASE_URL` and `COOKIE_SECURE` (`false` only for plain HTTP).
+namespace server
+
+priv fn serve() -> u8 needs { http.App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio } {
+    try {
+        let listener = http.listen_on(http.ANY_ADDR, 8080)?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer signals.close() ?? ()
+        std.sys.Stdio.eprintln("listening on :8080")
+        http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
+        0u8
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("serve failed: ${kind}")
+            1u8
+        }
+        http.RouteConflict.DuplicateRouteId { .. } => {
+            std.sys.Stdio.eprintln("serve failed: duplicate route id")
+            1u8
+        }
+        _ => {
+            std.sys.Stdio.eprintln("serve failed: route conflict")
+            1u8
+        }
+    }
+}
+
+priv fn migrate(dir: str) -> u8 needs { sql.Db, std.sys.Fs, std.sys.Stdio } {
+    try {
+        let applied = server.migrate_from(dir)?
+        std.sys.Stdio.eprintln("applied ${applied} migration(s)")
+        0u8
+    } catch {
+        sql.Error.MigrationMismatch { version } => {
+            std.sys.Stdio.eprintln("migration ${version} was edited after it was applied")
+            1u8
+        }
+        sql.Error.Syntax { at } => {
+            std.sys.Stdio.eprintln("migration has an SQL syntax error at character ${at}; the database log names it")
+            1u8
+        }
+        sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout => {
+            std.sys.Stdio.eprintln("migration cannot use the database")
+            1u8
+        }
+        sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint
+            | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.Usage
+            | sql.Error.Internal => {
+            std.sys.Stdio.eprintln("migration failed; the database log has the details")
+            1u8
+        }
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("cannot read migrations: ${kind}")
+            1u8
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("a migration is not valid UTF-8")
+            1u8
+        }
+        server.BadMigrationName { name } => {
+            std.sys.Stdio.eprintln("bad migration file name: ${name}")
+            1u8
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, crypto.awslc.Sys, crypto.awslc.Live, tls.Disabled } {
+        let .Some(url) = std.sys.Env.var("DATABASE_URL") else {
+            std.sys.Stdio.eprintln("DATABASE_URL is not set")
+            return 1u8
+        }
+        let opened: Option<sql.pg.Pool> = try sql.pg.Pool.open_url(url)
+        let .Some(pool) = move opened else {
+            std.sys.Stdio.eprintln("bad DATABASE_URL")
+            return 1u8
+        }
+        defer pool.close()
+        let secure = (std.sys.Env.var("COOKIE_SECURE") ?? "true") != "false"
+        let args = std.os.args()
+        provide { sql.pg.Pooled(pool) } {
+            if args.len() == 2u64 && args[0] == "migrate" {
+                server.migrate(args[1])
+            } else {
+                provide { server.Api(secure) } {
+                    server.serve()
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,13 @@
+# Docker Desktop: plain HTTP on http://localhost:8080.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: dem
+resources:
+  - ../base
+  - traefik.yaml
+patches:
+  - target: { kind: Deployment, name: api }
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: COOKIE_SECURE, value: "false" }

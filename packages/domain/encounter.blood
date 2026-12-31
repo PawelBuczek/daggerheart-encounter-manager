@@ -1,0 +1,55 @@
+namespace domain
+
+pub const MAX_NAME_CHARS: u64 = 100u64
+pub const MAX_NOTES_CHARS: u64 = 2000u64
+
+/// Why an encounter cannot be saved.
+@derive(Copy, Eq, Show)
+pub enum Problem {
+    EmptyName
+    NameTooLong
+    NotesTooLong
+    ForbiddenCharacter
+}
+
+pub fn Problem.message(p: Problem) -> str {
+    match p {
+        .EmptyName => "Give the encounter a name.",
+        .NameTooLong => "The name is longer than 100 characters.",
+        .NotesTooLong => "The notes are longer than 2000 characters.",
+        .ForbiddenCharacter => "The text contains a NUL character.",
+    }
+}
+
+priv fn char_count(s: str) -> u64 {
+    let n: u64 = 0u64
+    for _ in s.chars() { n += 1u64 }
+    n
+}
+
+/// `name` is checked as stored, so callers trim it first.
+pub fn check_encounter(name: str, notes: str) -> Option<Problem> {
+    if name.is_empty() {
+        .Some(.EmptyName)
+    } else if name.contains("\0") || notes.contains("\0") {
+        .Some(.ForbiddenCharacter)
+    } else if domain.char_count(name) > MAX_NAME_CHARS {
+        .Some(.NameTooLong)
+    } else if domain.char_count(notes) > MAX_NOTES_CHARS {
+        .Some(.NotesTooLong)
+    } else {
+        .None
+    }
+}
+
+/// Whether `id` has the 8-4-4-4-12 hexadecimal shape of a UUID.
+pub fn is_uuid(id: str) -> bool {
+    if id.len() != 36u64 { return false }
+    for i in 0..36u64 {
+        let b = id.byte(i)
+        let dash = i == 8u64 || i == 13u64 || i == 18u64 || i == 23u64
+        let hex = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+        if dash && b != '-' || !dash && !hex { return false }
+    }
+    true
+}
