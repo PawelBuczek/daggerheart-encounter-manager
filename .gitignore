@@ -20,8 +20,8 @@ target/
 !.env.example
 *.pem
 *.key
-k8s/**/secret*.yaml
-!k8s/**/secret*.example.yaml
+deploy/**/secret*.yaml
+!deploy/**/secret*.example.yaml
 
 # Licensed game content kept out of the repository
 seed-data/
