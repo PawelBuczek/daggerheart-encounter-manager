@@ -117,6 +117,20 @@ try {
     Check 'an invalid override is refused' ((Request PUT "/api/encounters/$fordId" $alice (Plan '{"hp":0}' 2)).Status -eq 422)
     Check 'another guest cannot use your adversary' ((Request POST '/api/encounters' $bob (Plan '{}' 0)).Status -eq 422)
 
+    # Live run: 3 Newts and no heroes.
+    $run = Request POST '/api/runs' $alice "{`"encounter_id`":`"$fordId`"}"
+    $started = $run.Text | ConvertFrom-Json
+    $runId = $started.id
+    Check 'a run is started with numbered adversaries' ($run.Status -eq 201 -and $started.data.combatants.Count -eq 3 -and $started.data.combatants[2].name -eq 'Smoke Newt 3')
+    Check 'another guest cannot start yours' ((Request POST '/api/runs' $bob "{`"encounter_id`":`"$fordId`"}").Status -eq 404)
+    $started.data.fear = 3
+    $started.data.combatants[0].hp_marked = 2
+    $change = @{ data = $started.data; version = 1 } | ConvertTo-Json -Depth 10 -Compress
+    Check 'a change is saved' ((Request PUT "/api/runs/$runId" $alice $change).Status -eq 200)
+    Check 'and resumed' (((Request GET '/api/runs' $alice).Text | ConvertFrom-Json).items[0].data.combatants[0].hp_marked -eq 2)
+    Check 'a stale change is refused' ((Request PUT "/api/runs/$runId" $alice $change).Status -eq 409)
+    Check 'another guest cannot see or change the run' ((Request GET '/api/runs' $bob).Text -notlike "*$runId*" -and (Request PUT "/api/runs/$runId" $bob $change).Status -eq 404)
+
     Check 'an adversary in use can be deleted' ((Request DELETE "/api/library/adversaries/$foeId" $alice).Status -eq 204)
     Check 'it leaves the library' ((Request GET '/api/library/adversaries?q=Newt' $alice).Text -notlike "*$foeId*")
     Check 'and cannot be deleted twice' ((Request DELETE "/api/library/adversaries/$foeId" $alice).Status -eq 404)
@@ -125,6 +139,9 @@ try {
 
     Check 'a deleted item leaves the loot' ((Request DELETE "/api/library/items/$coinId" $alice).Status -eq 204 -and (Request GET '/api/encounters' $alice).Text -notlike "*$coinId*")
     Check 'an encounter can be deleted' ((Request DELETE "/api/encounters/$fordId" $alice).Status -eq 204 -and (Request GET '/api/encounters' $alice).Text -notlike "*$fordId*")
+
+    Check 'the run outlives its encounter' ((Request GET '/api/runs' $alice).Text -like "*$runId*")
+    Check 'a run can be deleted' ((Request DELETE "/api/runs/$runId" $alice).Status -eq 204)
 
     Check 'the about page data is served' ((Request GET '/api/about').Text -like '*srd_loaded*')
 } finally {

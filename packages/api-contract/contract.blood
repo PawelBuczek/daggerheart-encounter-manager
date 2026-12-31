@@ -30,6 +30,12 @@ pub struct EncounterList {
     pub bases: Vec<Base>,
 }
 
+/// The body that starts a live run.
+@derive(std.Json, Eq, Show)
+pub struct NewRun {
+    pub encounter_id: str,
+}
+
 @derive(std.Json, Eq, Show)
 pub struct ApiError {
     pub message: str,

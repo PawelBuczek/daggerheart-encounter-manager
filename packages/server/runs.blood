@@ -1,0 +1,139 @@
+/// Live runs: `/api/runs`. A run is started from an encounter and then saved whole after
+/// every change. Replies are `contract.Record<domain.RunData>`, listed as a `contract.Page`.
+namespace server
+
+const MAX_RUNS_PER_USER: i64 = 50
+
+@derive(sql.Row)
+priv struct RunRow {
+    id: str,
+    body: str,
+}
+
+@derive(sql.Row)
+priv struct SourceRow {
+    id: str,
+    body: str,
+}
+
+priv fn run_response(status: u16, id: str) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let found = sql"""
+        SELECT jsonb_build_object('id', id, 'version', version, 'builtin', false, 'data', data)::text
+        FROM run WHERE id = (${id}::text)::uuid
+    """.scalar_opt<str>()?
+    match found {
+        .Some(body) => http.Response.text(status, body.clone()).with_content_type("application/json"),
+        .None => server.error(404, "No such run."),
+    }
+}
+
+/// The newest first.
+pub fn list_runs(req: http.Request, secure: bool) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let out = "{\"items\":["
+    let session = server.find_session(req)?
+    if session is .Some(found) {
+        let rows = sql"""
+            SELECT id::text AS id, jsonb_build_object('id', id, 'version', version, 'builtin', false, 'data', data)::text AS body
+            FROM run WHERE owner_id = (${found.user_id}::text)::uuid ORDER BY started_at DESC, id
+        """.query_as<RunRow>()?
+        for i in 0..rows.len() {
+            if i > 0u64 { out.push(",") }
+            out.push(rows[i].body)
+        }
+    }
+    out.push("],\"more\":false}")
+    let response = http.Response.text(200, move out).with_content_type("application/json")
+    match move session {
+        .Some(found) => server.with_session_cookie(move response, found.token, secure),
+        .None => response,
+    }
+}
+
+/// The encounter as it is now, with the party, frozen into a run.
+priv fn freeze(encounter: str, owner: str) -> Result<domain.RunData, Rejection> needs { sql.Db } fails { sql.Error } {
+    let found = sql"""
+        SELECT (plan || jsonb_build_object('name', name, 'notes', notes))::text
+        FROM encounter WHERE id = (${encounter}::text)::uuid AND owner_id = (${owner}::text)::uuid
+    """.scalar_opt<str>()?
+    let .Some(json) = found else { return .Err(Rejection { status: 404u16, message: "No such encounter." }) }
+    let decoded: Option<domain.EncounterData> = try std.json.decode<domain.EncounterData>(json)
+    let .Some(data) = decoded else { return .Err(Rejection { status: 500u16, message: "The encounter cannot be read." }) }
+
+    let bases: Map<str, domain.StatBlock> = Map.new<str, domain.StatBlock>()
+    for a in data.adversaries {
+        let stats = sql"""
+            SELECT data::text FROM library_entry
+            WHERE id = (${a.base}::text)::uuid AND section = 'adversaries'
+                AND (owner_id IS NULL OR owner_id = (${owner}::text)::uuid)
+        """.scalar_opt<str>()?
+        if stats is .Some(text) {
+            let block: Option<domain.StatBlock> = try std.json.decode<domain.StatBlock>(text)
+            if block is .Some(b) { bases.insert(a.base.clone(), b.clone()) }
+        }
+    }
+    let rows = sql"""
+        SELECT id::text AS id, data::text AS body FROM hero
+        WHERE owner_id = (${owner}::text)::uuid ORDER BY lower(name), id
+    """.query_as<SourceRow>()?
+    let heroes: Vec<domain.HeroData> = []
+    for row in rows {
+        let hero: Option<domain.HeroData> = try std.json.decode<domain.HeroData>(row.body)
+        if hero is .Some(h) { heroes.push(h.clone()) }
+    }
+    let run = domain.start_run(data, bases, heroes.view_of())
+    if run.blocks.is_empty() { return .Err(Rejection { status: 422u16, message: "Add adversaries before running the encounter." }) }
+    if domain.check_run(run) is .Some(problem) { return .Err(Rejection { status: 422u16, message: problem.clone() }) }
+    .Ok(move run)
+}
+
+pub fn create_run(req: http.Request, secure: bool) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let .Some(text) = server.body_text(req) else { return server.error(400, "The request is not valid UTF-8.") }
+    let input = try { std.json.decode<contract.NewRun>(text)? } catch {
+        std.json.Bad => return server.error(400, "The request is not a new run."),
+    }
+    if !domain.is_uuid(input.encounter_id) { return server.error(404, "No such encounter.") }
+    let .Some(session) = server.find_session(req)? else { return server.error(401, "Your guest session has ended.") }
+    let owned = sql"SELECT count(*) FROM run WHERE owner_id = (${session.user_id}::text)::uuid".scalar<i64>()?
+    if owned >= MAX_RUNS_PER_USER { return server.error(403, "You have 50 runs. Delete an old one first.") }
+    let run = match server.freeze(input.encounter_id, session.user_id)? {
+        .Ok(found) => found.clone(),
+        .Err(no) => return server.error(no.status, no.message),
+    }
+    let data = std.json.encode(run)
+    let row = sql"""
+        INSERT INTO run(owner_id, data) VALUES ((${session.user_id}::text)::uuid, (${data}::text)::jsonb)
+        RETURNING id::text AS id, '' AS body
+    """.returning_one<RunRow>()?
+    server.with_session_cookie(server.run_response(201, row.id)?, session.token, secure)
+}
+
+pub fn update_run(req: http.Request, id: str, secure: bool) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let .Some(text) = server.body_text(req) else { return server.error(400, "The request is not valid UTF-8.") }
+    let input = try { std.json.decode<contract.Write<domain.RunData>>(text)? } catch {
+        std.json.Bad => return server.error(400, "The request is not a run."),
+    }
+    if domain.check_run(input.data) is .Some(problem) { return server.error(422, problem) }
+    let .Some(session) = server.find_session(req)? else { return server.error(401, "Your guest session has ended.") }
+    let data = std.json.encode(input.data)
+    let ended = input.data.ended
+    let updated = sql"""
+        UPDATE run SET data = (${data}::text)::jsonb, version = version + 1,
+            ended_at = CASE WHEN ${ended}::boolean THEN coalesce(ended_at, now()) END
+        WHERE id = (${id}::text)::uuid AND owner_id = (${session.user_id}::text)::uuid AND version = ${input.version}
+        RETURNING id::text AS id, '' AS body
+    """.returning_opt<RunRow>()?
+    match move updated {
+        .Some(row) => server.with_session_cookie(server.run_response(200, row.id)?, session.token, secure),
+        .None => {
+            let own = sql"SELECT count(*) FROM run WHERE id = (${id}::text)::uuid AND owner_id = (${session.user_id}::text)::uuid".scalar<i64>()?
+            if own == 1 { server.error(409, "This run was changed elsewhere.") } else { server.error(404, "No such run.") }
+        }
+    }
+}
+
+pub fn delete_run(req: http.Request, id: str, secure: bool) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let .Some(session) = server.find_session(req)? else { return server.error(401, "Your guest session has ended.") }
+    let deleted = sql"DELETE FROM run WHERE id = (${id}::text)::uuid AND owner_id = (${session.user_id}::text)::uuid".exec()?
+    if deleted == 0 { return server.error(404, "No such run.") }
+    server.with_session_cookie(http.Response.status(204), session.token, secure)
+}
