@@ -1,0 +1,36 @@
+namespace domain
+
+priv fn fight() -> RunData {
+    let e = domain.blank_encounter()
+    e.name = "Ford"
+    e.adversaries.push(EncounterAdversary { base: "a", quantity: 2u64, overrides: domain.no_changes() })
+    let bases: Map<str, StatBlock> = Map.new<str, StatBlock>()
+    bases.insert("a", StatBlock {
+        name: "Toad", tier: 1u64, kind: .Skulk, stat_difficulty: 11u64, major_threshold: .None,
+        severe_threshold: .None, hp: 2u64, stress: 1u64, attack_modifier: 1, attack_name: "Tongue",
+        attack_range: .Close, damage: "1d8", damage_type: .Physical,
+    })
+    domain.start_run(e, bases, [])
+}
+
+test "a run numbers its adversaries and marking the last HP defeats one" {
+    let run = domain.fight()
+    assert run.combatants[1u64].name == "Toad 2" && run.blocks.len() == 1u64
+    assert domain.check_run(run) == .None
+    for _ in 0..3u64 { run.mark(0u64, .Hp, true) }
+    assert run.combatants[0u64].hp_marked == 2u64 && run.combatants[0u64].defeated
+    run.mark(0u64, .Hp, false)
+    assert !run.combatants[0u64].defeated
+}
+
+test "fear and conditions stay within their limits" {
+    let run = domain.fight()
+    run.add_fear(false)
+    assert run.fear == 0u64
+    for _ in 0..20u64 { run.add_fear(true) }
+    assert run.fear == 12u64
+    run.toggle_condition(0u64, .Hidden)
+    run.toggle_condition(0u64, .Vulnerable)
+    run.toggle_condition(0u64, .Hidden)
+    assert run.combatants[0u64].conditions == [Condition.Vulnerable]
+}

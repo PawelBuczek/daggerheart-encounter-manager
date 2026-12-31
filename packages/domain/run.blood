@@ -1,0 +1,154 @@
+/// A live run of an encounter. Everything it needs is copied in when it starts, so editing
+/// or deleting the encounter, an adversary or a hero never changes a fight in progress.
+namespace domain
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum Condition {
+    Hidden
+    Restrained
+    Vulnerable
+}
+
+/// What a combatant marks. `Hope` is counted rather than marked.
+@derive(Copy, Eq, Show)
+pub enum Track {
+    Hp
+    Stress
+    Armor
+    Hope
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Combatant {
+    pub name: str,
+    /// Index into `RunData.blocks`; heroes have none.
+    pub block: Option<u64>,
+    /// The defences of a hero.
+    pub summary: str = "",
+    pub hp: u64,
+    pub hp_marked: u64 = 0u64,
+    pub stress: u64,
+    pub stress_marked: u64 = 0u64,
+    pub armor: u64 = 0u64,
+    pub armor_marked: u64 = 0u64,
+    pub hope: u64 = 0u64,
+    pub conditions: Vec<Condition> = [],
+    pub defeated: bool = false,
+    pub notes: str = "",
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RunData {
+    pub name: str,
+    pub fear: u64 = 0u64,
+    /// Index of the combatant who has the spotlight.
+    pub spotlight: Option<u64>,
+    pub ended: bool = false,
+    /// The stat blocks as they were at the start, one per encounter entry.
+    pub blocks: Vec<StatBlock> = [],
+    pub combatants: Vec<Combatant> = [],
+}
+
+pub const MAX_FEAR: u64 = 12u64
+pub const MAX_HOPE: u64 = 6u64
+pub const MAX_COMBATANTS: u64 = 100u64
+
+pub fn conditions() -> Vec<Condition> { [.Hidden, .Restrained, .Vulnerable] }
+
+pub fn Condition.label(c: Condition) -> str {
+    match c {
+        .Hidden => "Hidden",
+        .Restrained => "Restrained",
+        .Vulnerable => "Vulnerable",
+    }
+}
+
+/// Heroes come first; an adversary with a quantity becomes that many numbered combatants.
+/// Adversaries whose base is unknown are left out.
+pub fn start_run(e: EncounterData, bases: Map<str, StatBlock>, heroes: [HeroData]) -> RunData {
+    let run = RunData { name: e.name.clone(), spotlight: .None }
+    for h in heroes {
+        let summary = "Evasion ${h.evasion} · Thresholds ${h.major_threshold}/${h.severe_threshold}"
+        run.combatants.push(Combatant {
+            name: h.name.clone(), block: .None, summary: move summary, hp: h.hp, stress: h.stress,
+            armor: h.armor, hope: h.hope,
+        })
+    }
+    let numbered: Map<str, u64> = Map.new<str, u64>()
+    for a in e.adversaries {
+        if bases.lookup(a.base) is .Some(base) {
+            let used = domain.apply_patch(base, a.overrides)
+            let at = run.blocks.len()
+            for _ in 0..a.quantity {
+                // One more than the cap is enough for the run to be refused.
+                if run.combatants.len() > MAX_COMBATANTS { break }
+                let number = (numbered.lookup(used.name) ?? 0u64) + 1u64
+                numbered.insert(used.name.clone(), number)
+                run.combatants.push(Combatant {
+                    name: "${used.name} $number", block: .Some(at), hp: used.hp, stress: used.stress,
+                    notes: a.notes.clone(),
+                })
+            }
+            run.blocks.push(move used)
+        }
+    }
+    run
+}
+
+priv fn step(value: u64, up: bool, max: u64) -> u64 {
+    if up {
+        if value < max { value + 1u64 } else { max }
+    } else {
+        if value > 0u64 { value - 1u64 } else { 0u64 }
+    }
+}
+
+/// Marks or clears one slot. An adversary with its last HP marked is defeated.
+pub fn RunData.mark(mut r: RunData, at: u64, track: Track, up: bool) {
+    if at >= r.combatants.len() { return }
+    let c = r.combatants[at].clone()
+    match track {
+        .Hp => {
+            c.hp_marked = domain.step(c.hp_marked, up, c.hp)
+            if c.block.is_some() { c.defeated = c.hp_marked == c.hp }
+        }
+        .Stress => c.stress_marked = domain.step(c.stress_marked, up, c.stress),
+        .Armor => c.armor_marked = domain.step(c.armor_marked, up, c.armor),
+        .Hope => c.hope = domain.step(c.hope, up, MAX_HOPE),
+    }
+    r.combatants[at] = move c
+}
+
+pub fn RunData.add_fear(mut r: RunData, up: bool) { r.fear = domain.step(r.fear, up, MAX_FEAR) }
+
+pub fn RunData.toggle_condition(mut r: RunData, at: u64, condition: Condition) {
+    if at >= r.combatants.len() { return }
+    let kept: Vec<Condition> = []
+    for c in r.combatants[at].conditions {
+        if c != condition { kept.push(c) }
+    }
+    if kept.len() == r.combatants[at].conditions.len() { kept.push(condition) }
+    r.combatants[at].conditions = move kept
+}
+
+pub fn check_run(r: RunData) -> Option<str> {
+    if domain.check_text("Name", r.name, MAX_NAME_CHARS, true) is .Some(problem) { return .Some(problem.clone()) }
+    if r.fear > MAX_FEAR { return .Some("Fear must be from 0 to 12.") }
+    if r.combatants.len() > MAX_COMBATANTS { return .Some("At most 100 combatants in one run.") }
+    if r.blocks.len() > MAX_ENCOUNTER_ADVERSARIES { return .Some("At most 30 stat blocks.") }
+    for b in r.blocks {
+        if domain.check_stat_block(b) is .Some(problem) { return .Some("${b.name}: $problem") }
+    }
+    if r.spotlight is .Some(at) && at >= r.combatants.len() { return .Some("The spotlight is on nobody.") }
+    for c in r.combatants {
+        // A numbered name is a little longer than the name it comes from.
+        if domain.check_text("Combatant name", c.name, MAX_NAME_CHARS + 4u64, true) is .Some(problem) { return .Some(problem.clone()) }
+        if domain.check_text("Notes", c.notes, MAX_NOTES_CHARS, false) is .Some(problem) { return .Some(problem.clone()) }
+        if domain.check_text("Defences", c.summary, MAX_NAME_CHARS, false) is .Some(problem) { return .Some(problem.clone()) }
+        if c.block is .Some(at) && at >= r.blocks.len() { return .Some("A stat block is missing.") }
+        if c.hp > 99u64 || c.stress > 99u64 || c.armor > 99u64 || c.hope > 12u64 { return .Some("A track is too long.") }
+        if c.hp_marked > c.hp || c.stress_marked > c.stress || c.armor_marked > c.armor { return .Some("More is marked than there is.") }
+        if c.conditions.len() > 3u64 { return .Some("A condition is listed twice.") }
+    }
+    .None
+}
