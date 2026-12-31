@@ -1,0 +1,9 @@
+Workspace {
+    toolchain: "0.0.28"
+    members: ["spikes/contract", "spikes/api", "spikes/web"]
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+        Grant { via: ["sql.pg", "pg"], source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+    ]
+}

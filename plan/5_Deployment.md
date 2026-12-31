@@ -23,7 +23,7 @@ Images are multi-stage builds. The build stage is Linux with Clang 16+, `wasm-ld
 
 ## Development setup
 
-- Blood is not installed on this machine yet. Use WSL2 or a dev container. The native Windows build is experimental.
+- Blood is not installed on Windows. It runs in the toolchain container (`deploy/docker/toolchain.Dockerfile`).
 - Docker and `kubectl` are present.
 - Daily loop: `blood check`, `blood test`, run the API against a local PostgreSQL. Use the cluster for integration.
 

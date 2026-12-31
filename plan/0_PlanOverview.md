@@ -10,6 +10,7 @@ A web-based encounter manager for Daggerheart, written in [Blood](https://github
 4. [Frontend](4_Frontend.md)
 5. [Deployment](5_Deployment.md)
 6. [Roadmap](6_Roadmap.md)
+7. [Phase 0 results](7_Phase0Results.md)
 
 ## Decisions
 
@@ -47,7 +48,7 @@ What the plan does about it:
 
 | Risk | Impact | Response |
 |---|---|---|
-| `ui.web` is young: no networking, no tested drag-and-drop | The frontend may not be feasible as planned | Spikes in phase 0, before any feature work |
+| `ui.web` is young: no networking, no touch scrolling | Extra JavaScript to maintain; rough edges on tablets | [Phase 0](7_Phase0Results.md) passed; keep the bridge small and test on a real tablet |
 | Blood is pre-alpha with no backward compatibility | Upgrades can break the build | Pin `0.0.28`, upgrade on purpose with `blood rewrite` |
 | A runtime trap exits the whole server process | In-flight requests are lost | Kubernetes restarts the pod; validate input; no `[i]` indexing on user data |
 | Blood's Windows support is experimental | Local build problems | Build in Linux containers or WSL2 |
@@ -55,8 +56,7 @@ What the plan does about it:
 
 ## Open points
 
-These do not block phase 0.
+These do not block phase 1.
 
-- **Fallback if a browser spike fails.** Proposal: stay on Blood for the backend and use TypeScript for the frontend. You chose all-Blood, so this would be your call at that point.
 - **Publishing and live linking.** The plan copies another user's published content into your library, so their later edits cannot change your encounters.
 - **Real email delivery.** Local testing uses a fake mail server. A real provider is needed only for a public deployment.

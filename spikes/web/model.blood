@@ -1,0 +1,158 @@
+namespace web
+
+const BOARD_W: f32 = 760.0
+const BOARD_H: f32 = 420.0
+const PALETTE_W: f32 = 170.0
+const CARD_W: f32 = 150.0
+const CARD_H: f32 = 48.0
+const HANDLE_W: f32 = 28.0
+const ROWS: u64 = 500u64
+
+pub enum Msg {
+    Tab(u64)
+    SetName(str)
+    SetBody(str)
+    Save
+    Load
+    PickRow(u64)
+    Drag { phase: u64, x: f32, y: f32 }
+    Noop
+}
+
+pub struct Card {
+    pub title: str
+    pub x: f32
+    pub y: f32
+}
+
+pub struct Link {
+    pub from: u64
+    pub to: u64
+}
+
+/// What the pointer is currently dragging on the board.
+pub enum Held {
+    Nothing
+    Palette(u64)
+    Card { index: u64, dx: f32, dy: f32 }
+    Wire(u64)
+}
+
+pub struct Model {
+    pub tab: u64 = 0u64
+    pub name: str = ""
+    pub body: str = ""
+    pub status: str = "ready"
+    pub picked: u64 = 0u64
+    pub cards: Vec<Card> = []
+    pub links: Vec<Link> = []
+    pub held: Held = Held.Nothing
+    pub px: f32 = 0.0
+    pub py: f32 = 0.0
+    pub outbox: Vec<contract.HostRequest> = []
+}
+
+pub fn palette_title(i: u64) -> str {
+    if i == 0u64 { "Goblin ambush" } else if i == 1u64 { "Bridge troll" } else { "Dragon lair" }
+}
+
+priv fn inside(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32) -> bool {
+    px >= x && px < x + w && py >= y && py < y + h
+}
+
+priv fn card_at(s: Model, px: f32, py: f32) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..s.cards.len() {
+        if s.cards.get_view(i) is .Some(c) && inside(px, py, c.x, c.y, CARD_W, CARD_H) { found = .Some(i) }
+    }
+    found
+}
+
+priv fn clamp_card_x(x: f32) -> f32 { std.num.clamp(x, PALETTE_W, BOARD_W - CARD_W) }
+priv fn clamp_card_y(y: f32) -> f32 { std.num.clamp(y, 0.0, BOARD_H - CARD_H) }
+
+/// Board gesture: drag from the palette to add, drag a card to move, drag its right edge to link.
+pub fn drag(mut s: Model, phase: u64, x: f32, y: f32) {
+    s.px = x
+    s.py = y
+    if phase == 0u64 {
+        s.held = .Nothing
+        if x < PALETTE_W {
+            for i in 0..3u64 {
+                if inside(x, y, 10.0, 10.0 + i.to_f32() * 60.0, CARD_W, CARD_H) { s.held = .Palette(i) }
+            }
+        } else if card_at(s, x, y) is .Some(i) && s.cards.get_view(i) is .Some(c) {
+            s.held = if x >= c.x + CARD_W - HANDLE_W { .Wire(i) } else { .Card { index: i, dx: x - c.x, dy: y - c.y } }
+        }
+    } else if phase == 1u64 {
+        if s.held is .Card { index, dx, dy } && index < s.cards.len() {
+            s.cards[index].x = clamp_card_x(x - dx)
+            s.cards[index].y = clamp_card_y(y - dy)
+        }
+    } else {
+        if phase == 2u64 {
+            if s.held is .Palette(i) && x >= PALETTE_W {
+                s.cards.push(Card { title: palette_title(i), x: clamp_card_x(x - CARD_W / 2.0), y: clamp_card_y(y - CARD_H / 2.0) })
+            }
+            if s.held is .Wire(from) && card_at(s, x, y) is .Some(to) && to != from {
+                s.links.push(Link { from, to })
+            }
+        }
+        s.held = .Nothing
+    }
+}
+
+priv fn request(mut s: Model, method: str, path: str, tag: str, body: str) {
+    s.outbox.push(contract.HostRequest { method: method.clone(), path: path.clone(), tag: tag.clone(), body: body.clone() })
+}
+
+pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Tab(t) => s.tab = t,
+        .SetName(text) => s.name = move text,
+        .SetBody(text) => s.body = move text,
+        .Save => {
+            let note = std.json.encode(contract.Note { name: s.name.clone(), body: s.body.clone() })
+            web.request(mut s, "PUT", "/api/note", "saved", note)
+            s.status = "saving"
+        }
+        .Load => {
+            web.request(mut s, "GET", "/api/note", "loaded", "")
+            s.status = "loading"
+        }
+        .PickRow(i) => s.picked = i,
+        .Drag { phase, x, y } => web.drag(mut s, phase, x, y),
+        .Noop => (),
+    }
+    cmds
+}
+
+/// Applies a response from the host to the model.
+pub fn respond(mut s: Model, response: contract.HostResponse) {
+    if response.status >= 300u64 {
+        s.status = "request failed: ${response.status}"
+    } else if response.tag == "loaded" {
+        match try std.json.decode<contract.Note>(response.body) {
+            .Ok(note) => {
+                s.name = note.name.clone()
+                s.body = note.body.clone()
+                s.status = "loaded"
+            }
+            .Err(_) => s.status = "bad response",
+        }
+    } else {
+        s.status = "saved"
+    }
+}
+
+test "dragging a palette entry onto the board adds a card, and its edge links two cards" {
+    let s = Model {}
+    web.drag(mut s, 0u64, 20.0, 20.0)
+    web.drag(mut s, 2u64, 300.0, 100.0)
+    web.drag(mut s, 0u64, 20.0, 80.0)
+    web.drag(mut s, 2u64, 600.0, 300.0)
+    assert s.cards.len() == 2u64
+    web.drag(mut s, 0u64, 370.0, 100.0)
+    web.drag(mut s, 2u64, 560.0, 300.0)
+    assert s.links.len() == 1u64
+}

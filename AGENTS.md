@@ -9,6 +9,7 @@ Read [.agents/skills/blood/SKILL.md](.agents/skills/blood/SKILL.md). Blood is pr
 ## Project rules
 
 - Daggerheart encounter manager: Blood backend, Blood (WASM) frontend, PostgreSQL, deployed to Kubernetes. The plan is in [plan/0_PlanOverview.md](plan/0_PlanOverview.md).
-- The code is not scaffolded yet. Pin Blood `0.0.28` (`toolchain` in `workspace.blood`).
+- The code is at phase 0: [spikes/](spikes) is throwaway, see [plan/7_Phase0Results.md](plan/7_Phase0Results.md). Blood `0.0.28` is pinned in `workspace.blood`.
+- Blood is not installed on Windows. Run it in the container: `docker compose -f spikes/compose.yaml run --rm toolchain sh -c 'blood check && blood test --all-reaching'`.
 - Use `crypto.awslc` and `tls.awslc` in running programs; `*.Unaudited` backends are for tests only.
 - Do not commit Daggerheart SRD content (adversary data, rules text). See the licensing section of the plan overview.
