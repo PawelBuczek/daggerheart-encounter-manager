@@ -1,0 +1,45 @@
+# Blood build output and local stores
+.blood/
+.blood-db/
+target/
+*.exe
+*.pdb
+*.lib
+*.dll
+*.exp
+*.obj
+*.o
+*.a
+*.so
+*.dylib
+*.wasm
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+k8s/**/secret*.yaml
+!k8s/**/secret*.example.yaml
+
+# Licensed game content kept out of the repository
+seed-data/
+
+# Local databases and uploaded files
+*.db
+*.db-*
+postgres-data/
+uploads/
+
+# Frontend tooling
+node_modules/
+dist/
+
+# Logs, editors and OS files
+*.log
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
